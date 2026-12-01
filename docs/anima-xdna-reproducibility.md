@@ -4211,9 +4211,23 @@ per seed in the order recorded in the JSON. Each measured sample had positive
 Medians use three seeds, one image per seed and setting. Sampling excludes
 model loading, text encoding, VAE decode and PNG saving. Every same-seed
 comparison was faster at fewer steps, but the 30-step controls ranged from
-320.48 to 342.37 s. These are measurements on one machine and prompt, not
-a quality verdict. All nine original PNGs were retained outside Git for
-user review; no shorter schedule has been accepted as a default.
+320.48 to 342.37 s. The nine original PNGs are kept outside Git.
+
+**Quality.** The user compared the PNGs visually: against 30 steps, 24 and
+20 steps differ in fine detail but keep the basic quality, and 24 and 20
+steps could not be told apart. This is one viewer, three seeds and one
+prompt. Decoded 8-bit RGB differences between same-seed images, as ranges
+over the three seeds:
+
+| Same-seed pair | RGB MAE (/255) | PSNR (dB) |
+|---|---:|---:|
+| 30 vs 24 | 3.93–5.77 | 26.72–30.84 |
+| 30 vs 20 | 6.94–9.14 | 23.58–26.55 |
+| 24 vs 20 | 4.71–5.82 | 26.82–29.29 |
+
+By pixels, 30 vs 20 is the largest difference, but 24 vs 20 is about as
+large as 30 vs 24: pixel differences do not single out the pair the viewer
+found identical. They are recorded only as a scale for later comparisons.
 
 ## Public verification ladder
 

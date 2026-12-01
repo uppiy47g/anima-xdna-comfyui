@@ -38,5 +38,16 @@
     [20261201, 30, 60, 342.369, 5.769, "9f189472ba606ffa33410e69b804dedb930185605133ca2165514f2a7ae1aa6b"],
     [20261201, 24, 48, 272.468, 5.723, "25d1260f42489c07105487a6428bc36a5111fe5a003da6c715ab5b8df040850f"]
   ],
-  "quality": "Pending user visual assessment of the nine original PNGs. No default changes."
+  "quality": {
+    "user_visual_assessment": "Versus 30 steps, 24 and 20 steps differ in fine detail but keep the basic quality; 24 and 20 steps could not be told apart.",
+    "scope": "one viewer, three seeds, one prompt",
+    "rgb_metric": "decoded 8-bit RGB of the same seed; MAE in /255; PSNR with peak 255",
+    "pair_columns": ["seed", "rgb_mae", "psnr_db"],
+    "pairs": {
+      "30_vs_24": [[700755787614899, 5.452, 27.52], [424242, 5.773, 26.72], [20261201, 3.933, 30.84]],
+      "30_vs_20": [[700755787614899, 6.966, 26.37], [424242, 9.141, 23.58], [20261201, 6.94, 26.55]],
+      "24_vs_20": [[700755787614899, 4.756, 28.91], [424242, 5.823, 26.82], [20261201, 4.711, 29.29]]
+    },
+    "defaults_changed": false
+  }
 }
