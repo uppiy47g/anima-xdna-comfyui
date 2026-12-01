@@ -57,7 +57,9 @@
   "controls_match_step_sweep_20_step_png_sha256": true,
   "controls_match_lazycache_controls_png_sha256": true,
   "quality": {
-    "user_visual_assessment": "pending",
+    "user_visual_assessment": "All three settings keep the basic quality. Only CFG 1 in the last 14 steps shows subtle changes without breaking the image: in seed 20261201 a fine detail, whether the mouth is open or closed, changed.",
+    "scope": "one viewer, three seeds, one prompt",
+    "accepted_cfg1_final_steps": [6, 10, 14],
     "rgb_metric": "decoded 8-bit RGB versus the same-seed 20-step cfg 2 control; MAE in /255; PSNR with peak 255",
     "pair_columns": ["seed", "rgb_mae", "psnr_db"],
     "vs_control": {

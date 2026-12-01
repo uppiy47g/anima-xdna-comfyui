@@ -4305,8 +4305,9 @@ at CFG 1 instead of 2 cut median warm **sampling** time by 14.9%, 24.8% and
 positive prompt, so such a step runs one XDNA chain instead of two, and time
 followed the chain count: 5.71–5.76 s per chain evaluation in eleven of the
 twelve runs. In those steps the negative prompt has no effect and guidance
-toward the prompt is weaker. The user's visual verdict is pending. No runtime
-or workflow defaults changed.
+toward the prompt is weaker. The user judged that all three keep the basic
+quality; only CFG 1 in the last 14 steps showed subtle changes. No runtime or
+workflow defaults changed.
 
 | Steps at CFG 1 | XDNA chain evaluations per image | Median sampler (s) | Median VAE decode (s) |
 |---|---:|---:|---:|
@@ -4351,8 +4352,12 @@ seeds, one image per seed and setting. Sampling excludes model loading, text
 encoding, VAE decode and PNG saving. The twelve original PNGs are kept
 outside Git.
 
-**Quality.** Pending: the user compares the PNGs visually. Decoded 8-bit RGB
-differences from the same-seed control, as ranges over the three seeds:
+**Quality.** The user compared the PNGs visually and judged that all three
+settings keep the basic quality. Only CFG 1 in the last 14 steps showed subtle
+changes, without breaking the image: in seed 20261201 a fine detail, whether
+the mouth is open or closed, changed. This is one viewer, three seeds and one
+prompt. Decoded 8-bit RGB differences from the same-seed control, as ranges
+over the three seeds:
 
 | Steps at CFG 1 | RGB MAE vs control (/255) | PSNR vs control (dB) |
 |---|---:|---:|
@@ -4362,7 +4367,9 @@ differences from the same-seed control, as ranges over the three seeds:
 
 All three stay closer to their control than the accepted 20-step images were
 to 30 steps (MAE 6.94–9.14) and far from the rejected LazyCache images (MAE
-13.72 and above). This measures departure from the control, not quality.
+13.72 and above). This measures departure from the control, not quality: the
+change the viewer noticed is in seed 20261201, whose last-14 image has the
+lowest MAE of the three seeds (4.64).
 
 ## Public verification ladder
 
