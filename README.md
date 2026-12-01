@@ -266,6 +266,49 @@ and [AIR attention overlap](docs/anima-xdna-reproducibility.md#air-attention-ove
 The profile runs 768×768 the same way, with a `self2304` artifact that the
 runtime bundle does not include; see [768×768 output](#768768-output).
 
+#### Faster Base v1.0 sampling at 1024x1024
+
+With CFG above 1, every sampler step runs the 28 blocks twice, once for each
+prompt. For Anima Base v1.0 at 1024x1024 and CFG 2, measured with **Load Anima
+XDNA (Cache-backed)**, the INT8 profile, AIR `self4096` attention with
+host/NPU overlap and Euler/simple, two workflow settings cut median warm
+sampling time from 341 s at 30 steps to 149 s (−56%). A visual check (one
+viewer, three seeds, one prompt) found that both keep the basic image quality:
+
+- **20 steps instead of 30.** Set the KSampler's `steps` to 20; keep CFG 2.
+- **CFG 1 in the last 14 steps.** Pass the MODEL through ComfyUI's core
+  **CFG Override** node (`model/sampling/guiders`) before the KSampler, with
+  `cfg` 1.0, `start_percent` 0.275 and `end_percent` 1.0. At CFG 1 ComfyUI
+  evaluates only the positive prompt, so these steps take half as long. In
+  them the negative prompt has no effect and guidance toward the prompt is
+  weaker.
+
+| KSampler steps | CFG Override `start_percent` (steps at CFG 1) | 28-block passes per image | Median sampler (s) | Versus 30 steps |
+|---:|---|---:|---:|---:|
+| 30 | not used | 60 | 341.41 | — |
+| 20 | not used | 40 | 228.84 | −33.0% |
+| 20 | 0.675 (15–20) | 34 | 194.53 | −43.0% |
+| 20 | 0.475 (11–20) | 30 | 171.82 | −49.7% |
+| 20 | 0.275 (7–20) | 26 | 149.09 | −56.3% |
+
+Against 30 steps, 20 steps differ in fine detail. CFG 1 in the last 14 steps
+showed further subtle changes, such as whether the mouth is open in one of the
+three images, without breaking the images; to stay closer to CFG 2, use
+`start_percent` 0.475 or 0.675. These step ranges hold for 20 steps with the
+simple scheduler; other step counts or schedulers select other steps.
+ComfyUI's LazyCache node was rejected: already at threshold 0.1, outlines
+blurred and the images looked unfinished. None of these settings is a default,
+and the included workflow remains the 4-step Turbo V1.1 example.
+
+Timings exclude loading, text encoding and VAE decode (about 6 s). The rows
+without CFG Override come from the
+[step-count sweep](docs/anima-xdna-reproducibility.md#base-v10-at-1024x1024-30-24-and-20-euler-steps-2026-12-01),
+the others from a
+[second series](docs/anima-xdna-reproducibility.md#base-v10-at-1024x1024-cfg-1-late-in-20-euler-steps-2026-12-01)
+whose 20-step CFG 2 controls reproduced the step-count sweep's 20-step images
+bit for bit, in a median 228.63 s; see also the
+[LazyCache sweep](docs/anima-xdna-reproducibility.md#base-v10-at-1024x1024-lazycache-at-20-euler-steps-2026-12-01).
+
 ## Supported configuration
 
 The validated configuration is:
