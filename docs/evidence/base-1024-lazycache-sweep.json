@@ -54,7 +54,9 @@
   ],
   "controls_match_step_sweep_20_step_png_sha256": true,
   "quality": {
-    "user_visual_assessment": "pending",
+    "user_visual_assessment": "No threshold kept the basic quality: already at 0.1 outlines are blurred and the images look unfinished, a severe loss of quality.",
+    "scope": "one viewer, three seeds, one prompt",
+    "accepted_thresholds": [],
     "rgb_metric": "decoded 8-bit RGB versus the same-seed control without LazyCache; MAE in /255; PSNR with peak 255",
     "pair_columns": ["seed", "rgb_mae", "psnr_db"],
     "vs_control": {

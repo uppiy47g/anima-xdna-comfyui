@@ -4238,7 +4238,8 @@ thresholds 0.1, 0.2 and 0.3 versus the 20-step control without LazyCache.
 A skipped step reuses the output change (denoised minus input) of the last
 evaluated step instead of running the model for either CFG branch, so time
 fell in proportion to the evaluated steps: 11.32–11.38 s per evaluated step
-in every run. Quality is pending. No runtime or workflow defaults changed.
+in every run. The user rejected all three thresholds for quality, so
+LazyCache is not adopted. No runtime or workflow defaults changed.
 
 | LazyCache reuse threshold | Skipped of 20 steps, per seed | XDNA chain evaluations per image | Median sampler (s) | Median VAE decode (s) |
 |---|---:|---:|---:|---:|
@@ -4276,8 +4277,11 @@ versus 228.45–228.91 s). Medians use three seeds, one image per seed and
 setting. Sampling excludes model loading, text encoding, VAE decode and PNG
 saving. The twelve original PNGs are kept outside Git.
 
-**Quality.** Pending the user's visual comparison. Decoded 8-bit RGB
-differences from the same-seed control, as ranges over the three seeds:
+**Quality.** The user compared the PNGs visually and accepted none of the
+thresholds: already at 0.1, outlines are blurred and the images look
+unfinished, a severe loss of quality. This is one viewer, three seeds and
+one prompt. Decoded 8-bit RGB differences from the same-seed control, as
+ranges over the three seeds:
 
 | LazyCache reuse threshold | RGB MAE vs control (/255) | PSNR vs control (dB) |
 |---|---:|---:|
@@ -4287,7 +4291,10 @@ differences from the same-seed control, as ranges over the three seeds:
 
 Every LazyCache image departs further from its 20-step control than the
 20-step images departed from 30 steps (MAE 6.94–9.14 in the step-count
-sweep). This measures departure from the control, not quality.
+sweep). This measures departure from the control, not quality. So far the
+accepted images were within MAE 9.14 of their reference and the rejected
+ones at least 13.72 away; with one viewer and one prompt, this is a scale,
+not a threshold.
 
 ## Public verification ladder
 
