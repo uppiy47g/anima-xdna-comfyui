@@ -46,7 +46,7 @@ FULL_ATTN_MODES = {PROFILE}
 TUNED_MODES = {PROFILE}
 QK_MODES = {PROFILE}
 IO_MODES = {PROFILE}
-# Tiled (1024x1024) blocks hide host work behind the NPU; the sequential path stays the reference.
+# Tiled (768x768 and 1024x1024) blocks hide host work behind the NPU; the sequential path stays the reference.
 OVERLAP_ENV = "ANIMA_XDNA_INT8_OVERLAP"
 OVERLAP_DEFAULT = "1"
 
@@ -62,16 +62,16 @@ def bitwise_equal(got, expected):
     return torch.equal(got.contiguous().view(torch.uint8), expected.contiguous().view(torch.uint8))
 
 
-INT8_TOKENS = (1024, 4096)
+INT8_TOKENS = (1024, 2304, 4096)
 
 
 def require_int8_tokens(inputs):
-    """512x512 (1024 tokens) and 1024x1024 (4096 tokens, run as 1024-row tiles) only."""
+    """512x512 (1024 tokens), 768x768 (2304) and 1024x1024 (4096); larger run as 1024-row tiles."""
     tokens = inputs.hidden_states.shape[1]
     if tokens not in INT8_TOKENS:
         raise UnsupportedTensor(
-            "The optimized INT8 profile requires 1024 or 4096 image tokens (512x512 or "
-            f"1024x1024); got {tokens}. Unset the profile for other resolutions"
+            "The optimized INT8 profile requires 1024, 2304 or 4096 image tokens (512x512, "
+            f"768x768 or 1024x1024); got {tokens}. Unset the profile for other resolutions"
         )
 
 
@@ -124,6 +124,21 @@ class QuantizedActivation:
         self.values, self.scales = values, scales
 
 
+def tile_activation(activation, start, end):
+    """Rows ``start:end`` of ``activation`` as one full 1024-row kernel tile.
+
+    A short tail tile (768x768's last 256 rows) is padded with zero values and
+    unit scales (the fused kernels reject non-positive scales); its padded
+    output rows are dropped at the gated residual.
+    """
+    values, scales = activation.values[start:end], activation.scales[start:end]
+    missing = block.XDNA_TOKEN_TILE - (end - start)
+    if missing > 0:
+        values = torch.cat((values, values.new_zeros(missing, values.shape[1])))
+        scales = torch.cat((scales, scales.new_ones(missing, scales.shape[1])))
+    return QuantizedActivation(values, scales)
+
+
 class AttentionAccumulator:
     def __init__(self, value, row_scale, weight_scale):
         self.value, self.row_scale, self.weight_scale = value, row_scale, weight_scale
@@ -143,8 +158,10 @@ def install_profile(profile=PROFILE):
     if not os.environ.get("ANIMA_XDNA_GEMM_LAYOUT_DIR"):
         raise RuntimeError("The optimized INT8 profile requires ANIMA_XDNA_GEMM_LAYOUT_DIR")
     air_directory = Path(os.environ["ANIMA_XDNA_AIR_ATTENTION_DIR"]).expanduser().resolve()
-    # self4096 serves 1024x1024 (4096 tokens) and is optional for 512x512 use.
-    for name, keys, required in (("self", 1024, True), ("cross", 512, True), ("self4096", 4096, False)):
+    # self2304 (768x768) and self4096 (1024x1024) are optional for 512x512 use.
+    for name, keys, required in (
+        ("self", 1024, True), ("cross", 512, True), ("self2304", 2304, False), ("self4096", 4096, False),
+    ):
         manifest_path = air_directory / name / "manifest.json"
         elf = air_directory / name / "aie.elf"
         if not required and not manifest_path.exists() and not elf.exists():
@@ -192,6 +209,7 @@ class OptimizedInt8Runtime:
         self.pending_exit = None
         self.fused = FusedMiddle()
         self.io = FusedIO()
+        self.tail_io = {}
         self.qk = FusedQK()
         self.attention_host = FusedAttention()
         self.qkv_runners = {}
@@ -332,6 +350,14 @@ class OptimizedInt8Runtime:
             "int8_out.dequant_ms", lambda: accumulator.float().mul_(scale).mul_(weight_scale).bfloat16())
         return dequantized.reshape(1, 1024, columns), profile
 
+    def io_for(self, rows):
+        """The 1024-row FusedIO, or a cached instance sized for a short tail tile."""
+        if rows == self.io.rows:
+            return self.io
+        if rows not in self.tail_io:
+            self.tail_io[rows] = FusedIO(rows, self.io.columns, self.io.threads)
+        return self.tail_io[rows]
+
     def modulate_quantize(self, normalized, shift, scale):
         """FusedIO entry for 1024 tokens; owned full-size outputs from 1024-row tiles above that."""
         rows = normalized.shape[1]
@@ -340,7 +366,8 @@ class OptimizedInt8Runtime:
         values = torch.empty(rows, self.io.columns, dtype=torch.int8)
         scales = torch.empty(rows, 1, dtype=torch.float32)
         for start, end in block._row_tiles(rows):
-            tile_values, tile_scales = self.io.modulate_quantize(normalized[:, start:end], shift, scale)
+            tile_values, tile_scales = self.io_for(end - start).modulate_quantize(
+                normalized[:, start:end], shift, scale)
             values[start:end].copy_(tile_values)
             scales[start:end].copy_(tile_scales)
         return values, scales
@@ -371,9 +398,12 @@ class OptimizedInt8Runtime:
     def exit(self, gate, hidden, out=None):
         accumulator, row_scale, weight_scale = self.pending_exit
         self.pending_exit = None
+        # A padded tail tile keeps only its real rows.
+        rows = hidden.shape[1]
         return self.timed(
             "io.dequant_gated_residual_ms",
-            lambda: self.io.dequant_gated_residual(accumulator, row_scale, weight_scale, gate, hidden, out=out),
+            lambda: self.io_for(rows).dequant_gated_residual(
+                accumulator[:rows], row_scale[:rows], weight_scale, gate, hidden, out=out),
         )
 
     def check_boundary(self, name, actual, expected):
@@ -518,13 +548,16 @@ class OptimizedInt8Runtime:
     def attention_exit(self, prefix, attended, gate, hidden, out=None):
         if not isinstance(attended, AttentionAccumulator):
             return hidden + gate * attended
+        # A padded tail tile keeps only its real rows.
+        rows = hidden.shape[1]
+        value, row_scale = attended.value[:rows], attended.row_scale[:rows]
         result = self.timed(
             prefix + ".dequant_gated_residual_ms",
-            lambda: self.io.dequant_gated_residual(
-                attended.value, attended.row_scale, attended.weight_scale, gate, hidden, out=out),
+            lambda: self.io_for(rows).dequant_gated_residual(
+                value, row_scale, attended.weight_scale, gate, hidden, out=out),
         )
         if self.verify_attention:
-            projected = dequantize_reference(attended.value, attended.row_scale, attended.weight_scale)
+            projected = dequantize_reference(value, row_scale, attended.weight_scale)
             self.check_boundary(prefix + ".dequant_residual", (result,), (hidden + gate * projected.unsqueeze(0),))
         return result
 
@@ -578,7 +611,7 @@ class OptimizedInt8Runtime:
 
         def qkv_start(index):
             start, end = tiles[index]
-            tile = QuantizedActivation(normalized.values[start:end], normalized.scales[start:end])
+            tile = tile_activation(normalized, start, end)
             return self.attention_qkv_start(
                 execution, prefix, tile, tile if shared else context, index % 2 if overlap else None)
 
@@ -587,7 +620,10 @@ class OptimizedInt8Runtime:
             accumulators, row_scales, weight_scales = (pending if overlap else qkv_start(index))()
             if overlap and index + 1 < count:
                 pending = qkv_start(index + 1)
-            tile_rotary = None if rotary is None else (rotary[0][start:end], rotary[1][start:end])
+            # Prepared Q/K/V hold a full (zero-padded) tile; only ``rows`` are real.
+            rows = end - start
+            tile_rotary = None if rotary is None else tuple(
+                block._pad_to(part[start:end], block.XDNA_TOKEN_TILE) for part in rotary)
             prepared = execution.host(
                 prefix + ".qkv_prepare",
                 lambda: self.attention_host.prepare(
@@ -599,13 +635,13 @@ class OptimizedInt8Runtime:
             if overlap:
                 queries[index].copy_(prepared[0])
             else:
-                query[:, start:end] = prepared[0]
+                query[:, start:end] = prepared[0][:, :rows]
             if shared:
                 if key is None:
                     key = torch.empty_like(query)
                     value = torch.empty_like(query)
-                key[:, start:end] = prepared[1]
-                value[:, start:end] = prepared[2]
+                key[:, start:end] = prepared[1][:, :rows]
+                value[:, start:end] = prepared[2][:, :rows]
             elif index == 0:
                 # Cross K/V come from the shared 512-token context, so tile 0 is complete.
                 if overlap:
@@ -622,7 +658,8 @@ class OptimizedInt8Runtime:
         for index, (start, end) in enumerate(tiles):
             attended = execution.host(
                 prefix + ".av_layout_quantize",
-                lambda: self.attention_quantize_layout(prefix, output[:, start:end].contiguous()),
+                lambda: self.attention_quantize_layout(
+                    prefix, block._pad_to(output[:, start:end].contiguous(), block.XDNA_TOKEN_TILE, dim=1)),
             )
             accumulator = execution.linear(prefix + ".out", attended, prefix + ".to_out.0.weight")
             execution.host(
@@ -729,7 +766,7 @@ class OptimizedInt8Runtime:
         if self.overlapped():
             return self.feed_forward_overlapped(execution, tiles, activation, gate, hidden, result)
         for start, end in tiles:
-            tile = QuantizedActivation(activation.values[start:end], activation.scales[start:end])
+            tile = tile_activation(activation, start, end)
             accumulator = execution.linear("ff.proj_in", tile, "ff.net.0.proj.weight")
             quantized = execution.host("ff.gelu", lambda: accumulator)
             execution.linear("ff.proj_out", quantized, "ff.net.2.weight")
@@ -752,8 +789,7 @@ class OptimizedInt8Runtime:
             nonlocal middle
             if kind == "in":
                 start, end = tiles[index]
-                tile = QuantizedActivation(activation.values[start:end], activation.scales[start:end])
-                return self.int8_project_start(tile, "in", index % 2)
+                return self.int8_project_start(tile_activation(activation, start, end), "in", index % 2)
             if middle is None or middle[0] != index:
                 raise AssertionError("MLP out launch must consume the GELU output of its own tile")
             _, quantized, row_scale = middle
@@ -781,7 +817,7 @@ class OptimizedInt8Runtime:
         return result
 
     def run_io_tiled(self, execution, inputs):
-        """Block body for 1024x1024 (4096 tokens): the 512x512 kernels run once per 1024-row tile."""
+        """Block body above 1024 tokens: the 512x512 kernels run once per (zero-padded) 1024-row tile."""
         if inputs.attention_mask is not None or execution.attention_runner is None:
             raise ValueError("Tiled INT8 attention requires unmasked AIR attention; no fallback")
         hidden = inputs.hidden_states

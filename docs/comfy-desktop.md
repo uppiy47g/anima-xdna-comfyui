@@ -113,7 +113,11 @@ This requires the already-provisioned
 [INT8/AIR runtime](../README.md#enabling-the-experimental-int8-profile),
 including the four host DLLs. For **1024x1024**, the AIR directory must contain
 `self4096` as well as `self` and `cross`; the alpha.3 runtime bundle includes
-it, while the alpha.2 bundle contains only `self` and `cross`. Missing
+it, while the alpha.2 bundle contains only `self` and `cross`. For
+**768x768** it must also contain `self2304`, which no runtime bundle includes;
+add it by hand as described in the
+[768x768 section](anima-xdna-reproducibility.md#anima-768x768-by-zero-padding-the-tail-tile-2026-12-01)
+(768x768 has not been run in Desktop). Missing
 artifacts are errors, not a CPU fallback. Keep manifests UTF-8 without BOM.
 
 These settings retain the existing experimental INT8 output, host/NPU overlap

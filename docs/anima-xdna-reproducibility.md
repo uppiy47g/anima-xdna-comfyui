@@ -34,7 +34,7 @@ This dated, non-exhaustive search is not an absolute novelty claim.
 | ComfyUI | `170594057a22673349ddf0a3d88624b7fa5865bb` |
 | Wrapper source | `737338d76bf2a7dcf9806aaba5d6d936499b95ab` |
 | Models | Anima Base v1.0, Turbo V1.1, and WAI Nova Anima Turbo LoRA Ver V1.0, BF16 transformer |
-| Shape | batch 1, latent `[1,16,1,64,64]`, 512×512, context `[1,512,1024]`; 1024×1024 (`[1,16,1,128,128]`) with baseline attention or, experimentally, AIR attention or the INT8 profile, see the 2026-11-16 and 2026-11-17 sections |
+| Shape | batch 1, latent `[1,16,1,64,64]`, 512×512, context `[1,512,1024]`; 1024×1024 (`[1,16,1,128,128]`) with baseline attention or, experimentally, AIR attention or the INT8 profile, see the 2026-11-16 and 2026-11-17 sections; 768×768 (`[1,16,1,96,96]`) on the same paths with a `self2304` AIR artifact, see the [2026-12-01 section](#anima-768x768-by-zero-padding-the-tail-tile-2026-12-01) |
 
 The exact structured measurements and artifact digests are in
 [`evidence/anima-xdna-validated.json`](evidence/anima-xdna-validated.json).
@@ -3921,6 +3921,270 @@ Compact hashes and settings are in
 [`evidence/one-shot-installer-validation.json`](evidence/one-shot-installer-validation.json).
 Machine paths, logs, latents and images remain local and are not committed.
 
+## Anima 768x768 by zero-padding the tail tile (2026-12-01)
+
+**Result.** The runtime now accepts a 768×768 latent (`[1,16,1,96,96]`,
+2304 image tokens) with baseline attention, with experimental AIR attention
+that has a new `self2304` artifact, and with the experimental INT8 profile
+that has the same artifact. In fresh ComfyUI processes (Turbo V1.1, four
+Euler/simple steps, CFG 1), warm INT8 sampling took **20.4 s**, against
+**31.7–32.1 s** for INT8 at 1024×1024 in the same session. AIR BF16 took
+76.2 s on its second prompt and baseline attention took 192.5 s on its only
+prompt. The 512×512 chain errors are exactly equal to the repository head,
+and the 1024×1024 INT8 latent is bitwise identical to the
+[earlier record](#int8-at-1024x1024-with-hostnpu-overlap-2026-11-17). This
+session ran on battery power and was slower than the earlier sections (see
+[Conditions](#conditions)). Evidence:
+[`evidence/anima-768-padded-tail.json`](evidence/anima-768-padded-tail.json).
+
+### Design
+
+2304 tokens are two full 1024-token tiles and a 256-token tail. Instead of
+compiling 256-row kernels, the runtime zero-pads the tail to a full tile and
+drops the padded part afterwards, so every kernel and resident weight of the
+512×512 path is reused:
+
+- **Rows.** A padded Linear or query row only adds an output row, which is
+  sliced off. The real rows are computed exactly as before.
+- **Reduction dimension.** Padding an inner dimension (the baseline AV
+  product over the last key tile) adds exact zero products.
+- **Columns.** Padded output columns (the baseline QK scores of the last key
+  tile) are sliced off before scale, mask and softmax, so the softmax sees
+  exactly the 2304 real keys.
+- **AIR keys.** The AIR kernel's online softmax runs over every compiled key,
+  so zero keys would receive probability mass. Keys therefore cannot be
+  padded: self-attention uses a dedicated `self2304` artifact (2304 keys,
+  36 key tiles of 64) from the existing generator. Its three 1024-query
+  dispatches share resident K/V, and the last one zero-pads its 256 real
+  queries and drops the 768 padded output rows. Cross-attention uses the
+  unchanged 512-key `cross` artifact.
+- **INT8.** The INT8 GEMMs and fused host kernels keep their 1024-row shape.
+  A tail activation is padded with zero values and unit scales, because the
+  fused kernels reject non-positive scales. The 256-row entry and exit use a
+  separately sized `FusedIO` instance, and the host/NPU overlap schedule is
+  unchanged.
+
+The padded tile does a full tile of Linear work for 256 real rows, so
+768×768 Linear time is about 3/4, not 9/16, of 1024×1024 (see the profile
+below). Dispatches per block:
+
+| Path | 768×768 | 1024×1024 |
+|---|---:|---:|
+| Baseline attention (chain) | 51 | 76 |
+| AIR BF16 (chain) | 33 | 44 |
+| INT8 profile (ComfyUI) | 24 | 32 |
+
+Other token counts are still rejected with explicit errors. The AIR warning
+names the resolution and says that the last query tile is zero-padded.
+
+### Conditions
+
+All measurements ran on the Ryzen AI 9 365 with 23.6 GiB of memory, on
+battery power with the Balanced power scheme, using production Python 3.13.9
+and PyTorch 2.14.1+cpu with 10 threads. The device was slower than in the
+earlier sections: the same one-block AIR stage profile at 4096 tokens took
+822.5 ms against 639.8 ms in the
+[AIR 4096-key section](#air-attention-at-4096-keys-for-1024x1024-2026-11-16),
+and warm INT8 1024×1024 sampling took 31.7–32.1 s against 21.2–22.7 s in the
+[AIR overlap section](#air-attention-overlap-at-1024x1024-2026-11-17).
+Compare the 768×768 times only with the same-session references below.
+
+### Hardware chain validation (Base v1.0, synthetic input)
+
+All runs use `--image-tokens 2304`, the deterministic synthetic seed-0 input
+and a verified weight-cache hit. Block ranges are end-exclusive, and all runs
+passed their gates:
+
+| Run | Dispatches | Cached runs | Worst block NRMS | Final NRMS | Gates (block/final) |
+|---|---:|---|---:|---:|---|
+| AIR, blocks 0-1 | 33 | 599.0 and 602.7 ms | 0.217% | 0.217% | 5% / 2% |
+| AIR, blocks 0-28 | 924 | 17.78 and 18.36 s | 1.859% (block 26) | 1.847% (block 27) | 5% / 2% |
+| Baseline attention, blocks 0-28 | 1,428 | 38.80 s (one run) | 1.736% (block 26) | 1.724% (block 27) | 5% / 5% |
+
+The largest absolute error is 0.328 for AIR at blocks 26 and 27, and 0.258
+and 0.266 for the baseline. The AIR runs are 2.11× (18.36 s) and 2.18×
+(17.78 s) faster than the baseline run. AIR blocks take 626.1–680.8 ms,
+baseline blocks 1,341–1,474 ms. The populate/validate step took 95.3 s and
+the CPU oracle 59.9 s (123.4 s and 59.6 s with baseline attention). Per
+28-block pass:
+
+| Counter | Baseline attention | AIR |
+|---|---:|---:|
+| H2D staging | 23.34 GB | 4.43 GB |
+| D2H staging | 41.57 GB | 11.10 GB |
+| Host operations | 5,853.9 ms | 1,511.4 ms |
+| Resident hits | 1,764 | 1,092 |
+
+AIR made no allocation; its host copy was 124.3 ms and its cache sync
+153.8 ms.
+
+**Stage profile.** One-block `--profile` AIR runs in stage wall milliseconds,
+at 2304 tokens and, as a same-session reference, at 4096 tokens:
+
+| Group | 2304 tokens | 4096 tokens |
+|---|---:|---:|
+| Self-attention, AIR | 48.8 (3 dispatches) | 105.1 (4) |
+| Cross-attention, AIR | 32.0 (3) | 31.2 (4) |
+| Linear and FFN, NPU | 469.8 (27) | 604.1 (36) |
+| Other host | 45.4 | 80.8 |
+| **Block wall** | 602.3 | 822.5 |
+
+The 4096-token NRMS was 0.19%, as in the earlier section.
+
+**512×512 regression.** The AIR chain at 1024 tokens (Base v1.0, synthetic
+input, blocks 0-4, both gates set to 1.0) ran twice from an export of the
+repository head `6150d6e529abc13e616c58f3f52ade48942378ed` and twice from the
+working tree. Every run took 11 dispatches per block (44 in total), and the
+per-block max_abs, mean_abs, RMS, reference RMS and NRMS were exactly equal
+in both pairs; the worst is block 3 with NRMS 0.8475% (max_abs 0.0547). The
+cached runs took 775.5 and 777.2 ms for the head and 749.5 and 748.3 ms for
+the working tree.
+
+### ComfyUI generation (Turbo V1.1)
+
+Each variant ran in a fresh standalone Python process that called the real
+ComfyUI 0.38.0 (`170594057a22`) nodes directly, not through the HTTP prompt
+executor: **Load Anima XDNA (Cache-backed)** with Turbo V1.1, the prompts of
+the earlier sections, `EmptyCosmosLatentVideo` 768×768 with length 1, seed
+700755787614899 for every prompt, four Euler/simple steps and CFG 1. INT8
+used `int8-attn-l1k64-nq8pp`, host AdaLN and the BF16 channels-last/clfix
+VAE; AIR BF16 and baseline attention used the default VAE decode. Every run
+passed with no observer error and no runtime error.
+
+| Variant | Loader | Sampling (run 0 / 1 / 2) | Decode | Dispatches per forward |
+|---|---:|---|---|---:|
+| INT8, 768×768 | 11.85 s | 48.02 / 20.40 / 20.44 s | 3.79 / 3.25 / 3.26 s | 672 |
+| INT8, 1024×1024 (reference) | 13.59 s | 76.11 / 32.09 / 31.66 s | 9.69 / 8.90 / 9.06 s | 896 |
+| AIR BF16, 768×768 | 15.39 s | 82.81 / 76.16 s | 12.12 / 11.05 s | 924 |
+| Baseline attention, 768×768 | 16.01 s | 192.52 s | 12.09 s | 1,428 |
+
+- Run 0 decode includes loading the VAE.
+- **INT8.** The three latents (`0e1759f1…`) and images are bitwise identical.
+  The first forward took 16.94 s (the checked sequential path) and warm
+  forwards 4.97–5.05 s. Per forward: 2,980,052,992 H2D and 9,160,359,936 D2H
+  staging bytes and 840 resident hits. In the second prompt, AIR
+  self-attention took 4.03 s and cross-attention 1.69 s (8.52 s and 2.21 s at
+  1024×1024), and 2.60 s of host work ran hidden behind NPU jobs (for
+  example 0.77 s of attn1 QKV preparation), so the host/NPU overlap schedule
+  is active on the tiled 768×768 path.
+- **INT8 1024×1024.** The latent `0107a682…` is bitwise identical to the
+  earlier record, so the change leaves the 4096-token INT8 path unchanged.
+- **AIR BF16.** Both latents (`6281c72c…`) are identical. The first forward
+  took 24.20 s and the last 18.89 s, with 4.43 GB H2D and 11.10 GB D2H
+  staging and 1,092 resident hits per forward.
+- **Baseline attention.** The first forward took 58.11 s and the last
+  44.53 s, with 23.34 GB H2D and 41.57 GB D2H staging and 1,764 resident hits
+  per forward.
+
+Memory during sampling (GiB, sampled every 0.1–0.2 s):
+
+| Metric | INT8 cold | INT8 warm | INT8 1024×1024 cold / warm | AIR BF16 | Baseline |
+|---|---:|---:|---:|---:|---:|
+| Peak working set | 10.48 | 9.63 | 11.72 / 10.34 | 11.45–11.93 | 12.52 |
+| Peak private bytes | 8.49 | 7.65 | 10.33 / 9.67 | 9.44–9.95 | 10.74 |
+| Minimum system available | 4.79 | 5.64 | 3.57 / 4.96 | 3.27–3.70 | 2.92 |
+
+The decode peaks were 12.21 GiB working set with 2.98 GiB available for AIR
+BF16 and 12.99 GiB with 2.50 GiB available for baseline attention.
+
+**Quality.** Over the decoded 768×768×3 8-bit RGB pixels of run 0 (NRMS
+relative to the reference image RMS):
+
+| Comparison | RGB MAE | RGB NRMS | PSNR | Identical pixels | Latent NRMS |
+|---|---:|---:|---:|---:|---:|
+| AIR BF16 vs baseline attention | 16.92/255 | 16.74% | 17.69 dB | 0.53% | 30.09% |
+| INT8 vs AIR BF16 | 21.78/255 | 20.61% | 15.89 dB | 0.50% | 39.14% |
+| INT8 vs baseline attention | 21.51/255 | 19.72% | 16.27 dB | not recorded | not recorded |
+
+For context, AIR against baseline attention was MAE 15.975/255 (latent NRMS
+29.035%) at 512×512 and 22.1/255 at 1024×1024, and INT8 against AIR BF16 was
+24.32/255 at 1024×1024; seeds and resolutions differ, so these are not
+directly comparable. A visual check of the three images found each coherent,
+with no tile seams or padding artifacts at the tile boundaries: the
+composition matches and details differ. Neither AIR nor INT8 is
+quality-equivalent to baseline attention.
+
+### Use
+
+- **Baseline attention.** Needs only the updated code.
+- **AIR BF16 and INT8.** Put `self2304\` (with `aie.elf` and
+  `manifest.json`) next to `self\` and `cross\` in the directory that
+  `ANIMA_XDNA_AIR_ATTENTION_DIR` names. A 768×768 prompt without it raises an
+  error when the runner opens; 512×512 and 1024×1024 do not need it. The
+  generator records an absolute `elf_path`. When you copy the artifact, set
+  it to `aie.elf`, as in the bundled manifests (a relative path resolves
+  beside the manifest), and keep the manifest UTF-8 without BOM.
+- **Runtime bundle.** The alpha.3 INT8 runtime bundle and its installer do
+  not include `self2304`; add it to `xdna-runtime\air-attention-nq8pp\` by
+  hand. The installer copies files individually and leaves an added
+  `self2304` in place.
+- **Existing installs.** Python must import the updated `anima_xdna_poc` and
+  custom node; an older copy rejects 768×768 with an unsupported-shape error.
+  This change does not modify an installed copy.
+
+### Reproduction
+
+Set placeholders only in the current shell; do not commit paths or captures.
+`$compilerPython`, `$python`, `$repo`, `$airUpstream`, `$airDir`,
+`$checkpoint` and `$scratch` are as in the reproduction of the
+[AIR 4096-key section](#air-attention-at-4096-keys-for-1024x1024-2026-11-16):
+
+```powershell
+$env:XRT_DEV_DIR = "<XRT_SDK_DIR>"
+$env:TRITON_CACHE_DIR = "<TRITON_CACHE_DIR>"
+Set-Location $repo
+$chainMain = 'import sys; from anima_xdna_poc.cli import chain_main; sys.exit(chain_main(sys.argv[1:]))'
+
+# 1. Build self2304 (about 51 s).
+& $compilerPython -m examples.air_attention --keys 2304 --schedule nq8pp `
+  --parallel-heads 2 --source-dir $airUpstream --work-dir "$airDir\self2304"
+
+# 2. AIR chain: all 28 blocks, then one-block stage profiles at 2304 and 4096 tokens.
+$env:ANIMA_XDNA_AIR_ATTENTION_DIR = $airDir
+$env:ANIMA_XDNA_ATTENTION_BACKEND = 'air'
+& $python -c $chainMain $checkpoint --image-tokens 2304 --max-final-nrms 0.02
+foreach ($tokens in 2304, 4096) {
+  & $python -c $chainMain $checkpoint --image-tokens $tokens --start-block 0 `
+    --end-block 1 --max-final-nrms 0.02 --profile
+}
+
+# 3. Baseline-attention chain.
+$env:ANIMA_XDNA_ATTENTION_BACKEND = 'baseline'
+& $python -c $chainMain $checkpoint --image-tokens 2304 --runs 1
+
+# 4. 512x512 regression: the head export and the working tree, same arguments.
+git -C $repo archive --format=zip --output "$scratch\head.zip" 6150d6e529abc13e616c58f3f52ade48942378ed
+Expand-Archive "$scratch\head.zip" "$scratch\head"
+$regression = '--image-tokens', '1024', '--start-block', '0', '--end-block', '4',
+  '--warmups', '0', '--runs', '1', '--max-block-nrms', '1', '--max-final-nrms', '1'
+$env:ANIMA_XDNA_ATTENTION_BACKEND = 'air'
+foreach ($root in "$scratch\head", $repo) {
+  Set-Location $root
+  & $python -c $chainMain $checkpoint @regression
+}
+```
+
+Run the step 4 loop twice and compare the printed per-block errors. The
+ComfyUI runs used a private driver (`measure_768.py`, SHA-256
+`c795019608072c755fd126d6424ae0c6e0537b63fb879eb12d341de31efcaa1e`) that
+puts the working tree first on `sys.path`, sets the backend environment of
+each variant, calls the nodes above in one process per variant, saves each
+latent and PNG, and samples process and system memory on a background thread.
+The driver, its results and the images are not committed.
+
+### Limits
+
+- **Scope.** One machine, seed and prompt, on battery power; there is no
+  statistical claim. The baseline chain and the baseline ComfyUI prompt ran
+  once each.
+- **Inputs.** The chain used the synthetic input; there is no real captured
+  2304-token fixture.
+- **Not run at 768×768.** CFG > 1, Base in ComfyUI, LoRA, the HTTP/UI prompt
+  executor and Comfy Desktop.
+- **Schedule.** Only the `nq8pp` `self2304` artifact was built and tested.
+- **Cost of padding.** The tail tile spends a full tile of Linear and query
+  work on 256 real rows. Dedicated 256-row kernels were not attempted.
+
 ## Public verification ladder
 
 Set placeholders only in the current shell; do not commit paths or captures.
@@ -3966,8 +4230,8 @@ Only Base v1.0, Turbo V1.1, WAI Nova Anima Turbo LoRA Ver V1.0, Radiance
 Turbo Anima v2.0, and the fixed shapes above are validated. Other Preview/Aesthetic
 checkpoints, unsupported LoRA types, LLLite, runtime ModelPatcher transformer
 patches, INT8 outside the experimental profile, training,
-resolutions other than 512×512 and 1024×1024 (baseline attention, or AIR or
-INT8 with a `self4096` artifact), other
+resolutions other than 512×512, 768×768 and 1024×1024 (baseline attention,
+or AIR or INT8 with a `self2304` or `self4096` artifact), other
 context sizes, and user batches above one are rejected. CFG batch 2 is
 executed sequentially on the single-tenant NPU.
 

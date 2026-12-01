@@ -1349,6 +1349,7 @@ class AnimaBlockUnitTests(unittest.TestCase):
                 self.resident = {}
                 self.buffers = {}
                 self.largest = 0
+                self.rows = set()
 
             def _result(self, key, output):
                 buffer = self.buffers.setdefault((key, tuple(output.shape)), output.clone())
@@ -1372,14 +1373,17 @@ class AnimaBlockUnitTests(unittest.TestCase):
                 if value.shape[0] != rows:
                     raise UnsupportedTensor("resident rows changed")
                 self.largest = max(self.largest, rows)
+                self.rows.add(rows)
                 return self._result(key, value.float() @ weight.float())
 
             def dispatch_head_chain(self, value, weight, key):
                 self.largest = max(self.largest, *value.shape[1:], weight.shape[2])
+                self.rows.add(value.shape[1])
                 return self._result("head", value.float() @ weight.float())
 
             def dispatch_qkv_chain(self, prepared, key, shared_input):
                 self.largest = max(self.largest, *(item.rows for item in prepared))
+                self.rows.add(prepared[0].rows)
                 return {
                     "outputs": tuple(cpu_linear(item) for item in prepared),
                     "wall_ms": 0.0,
@@ -1424,12 +1428,33 @@ class AnimaBlockUnitTests(unittest.TestCase):
                 resident_key="block0",
                 activation_chaining=False,
             )
-            with self.assertRaisesRegex(UnsupportedTensor, "multiple of 4"):
-                _row_tiles(6)
         self.assertLessEqual(session.largest, 4)
         self.assertGreater(tiled.dispatch_count, untiled.dispatch_count)
         torch.testing.assert_close(tiled.output, untiled.output, rtol=2e-2, atol=2e-3)
         torch.testing.assert_close(tiled.output, reference.output, rtol=2e-2, atol=2e-3)
+
+        # 9 rows tile as 5 + 4 (like 2304 = 1024 + 1024 + 256): the tail is
+        # zero-padded so every dispatch keeps the full tile's resident shape.
+        tail_inputs = deterministic_block_inputs(
+            config, 9, 3, seed=84, masked_context_tokens=1
+        )
+        tail_reference = run_cpu_block(config, weights, tail_inputs)
+        tail_untiled = run_xdna_block(
+            config, weights, tail_inputs, session=TilingSession(),
+            resident_key="block0", activation_chaining=False,
+        )
+        session = TilingSession()
+        with mock.patch("anima_xdna_poc.block.XDNA_TOKEN_TILE", 5):
+            self.assertEqual(_row_tiles(9), ((0, 5), (5, 9)))
+            tail = run_xdna_block(
+                config, weights, tail_inputs, session=session,
+                resident_key="block0", activation_chaining=False,
+            )
+        # One-row dispatches are the AdaLN timestep projections.
+        self.assertEqual(session.rows, {1, 5})
+        self.assertEqual(tail.output.shape, tail_inputs.hidden_states.shape)
+        torch.testing.assert_close(tail.output, tail_untiled.output, rtol=2e-2, atol=2e-3)
+        torch.testing.assert_close(tail.output, tail_reference.output, rtol=2e-2, atol=2e-3)
 
     def test_air_and_activation_chaining_are_forwarded_independently(self):
         from anima_xdna_poc.block import BlockResult, run_xdna_block

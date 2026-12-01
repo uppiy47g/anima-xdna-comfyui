@@ -36,7 +36,7 @@ class AttentionShape:
 
     def __post_init__(self):
         if (
-            self.keys not in (512, 1024, 4096)
+            self.keys not in (512, 1024, 2304, 4096)
             or self.heads != 16
             or self.queries != 1024
             or self.depth != 128
@@ -175,9 +175,10 @@ class AIRAttention:
     def run(self, query, key, value):
         """Attend ``query`` over the compiled key length.
 
-        The kernel is fixed at ``shape.queries`` rows. A longer query (a multiple
-        of that size) is dispatched in row tiles against the same K/V, which are
-        uploaded once per call and reused by the remaining tiles.
+        The kernel is fixed at ``shape.queries`` rows. A longer query is
+        dispatched in row tiles against the same K/V, which are uploaded once
+        per call and reused by the remaining tiles. A short tail tile (768x768's
+        256 rows) is zero-padded to the full tile; only its real rows are kept.
         """
         import ml_dtypes
         import numpy as np
@@ -185,7 +186,7 @@ class AIRAttention:
 
         s = self.shape
         tokens = query.shape[1] if query.ndim == 3 else 0
-        if tokens == 0 or tokens % s.queries:
+        if tokens == 0:
             raise ValueError(f"unexpected query shape/dtype: {query.shape}, {query.dtype}")
         for name, tensor, rows in (
             ("query", query, tokens), ("key", key, s.keys), ("value", value, s.keys),
@@ -202,14 +203,21 @@ class AIRAttention:
         scratch = np.empty((s.heads, s.queries, s.depth), dtype=ml_dtypes.bfloat16)
         output = torch.empty(query.shape, dtype=torch.bfloat16)
         for tile, first in enumerate(range(0, tokens, s.queries)):
-            rows = slice(first, first + s.queries)
+            last = min(first + s.queries, tokens)
+            tile_query = query[:, first:last]
+            if last - first < s.queries:
+                tile_query = torch.cat(
+                    (tile_query, tile_query.new_zeros(s.heads, s.queries - (last - first), s.depth)),
+                    dim=1,
+                )
             # The first tile must upload K/V; static reuse is only valid within this call.
             reuse = {"static_indices": {1, 2}} if tile else {}
             got = self.runner.run(
-                [as_bf16_array(query[:, rows]), k_array, v_array, scratch],
+                [as_bf16_array(tile_query), k_array, v_array, scratch],
                 bo_key="attention", intermediate_indices={3}, output_indices={3}, **reuse,
             )[3]
-            output[:, rows] = torch.from_numpy(got.view(np.uint16)).view(torch.bfloat16)
+            got = torch.from_numpy(got.view(np.uint16)).view(torch.bfloat16)
+            output[:, first:last] = got[:, : last - first]
         if not _all_finite(output):
             raise RuntimeError("AIR attention returned nonfinite output")
         return output
@@ -224,12 +232,18 @@ class AIRAttentionBackend:
 
     Cross-attention always uses the 512-key ``cross`` artifact. Self-attention
     uses the artifact compiled for the image token count: ``self`` at 1024
-    tokens (512x512) and ``self4096`` at 4096 tokens (1024x1024). The runners
-    are keyed by key length and opened the first time their resolution is used.
+    tokens (512x512), ``self2304`` at 2304 tokens (768x768) and ``self4096`` at
+    4096 tokens (1024x1024). The runners are keyed by key length and opened the
+    first time their resolution is used.
     """
 
     CONTEXT_TOKENS = 512
-    SELF_ARTIFACTS = {1024: "self", 4096: "self4096"}
+    SELF_ARTIFACTS = {1024: "self", 2304: "self2304", 4096: "self4096"}
+    RESOLUTIONS = {1024: "512x512", 2304: "768x768", 4096: "1024x1024"}
+    QUALITY_NOTES = {
+        2304: "Known single-seed decoded RGB MAE vs the baseline-attention control 16.9/255; ",
+        4096: "Known single-seed decoded RGB MAE vs the baseline-attention control 22.1/255; ",
+    }
 
     def __init__(self, directory):
         self.directory = Path(directory)
@@ -244,9 +258,9 @@ class AIRAttentionBackend:
             or inputs.encoder_hidden_states.shape[1] != self.CONTEXT_TOKENS
         ):
             raise UnsupportedTensor(
-                "AIR attention requires batch 1, 1024 or 4096 image tokens "
-                "(512x512 or 1024x1024), 512 context tokens and 16 heads of "
-                f"depth 128; got {tokens} image tokens. Use "
+                "AIR attention requires batch 1, 1024, 2304 or 4096 image tokens "
+                "(512x512, 768x768 or 1024x1024), 512 context tokens and 16 heads "
+                f"of depth 128; got {tokens} image tokens. Use "
                 "ANIMA_XDNA_ATTENTION_BACKEND=baseline for other resolutions"
             )
         if inputs.attention_mask is not None:
@@ -283,13 +297,15 @@ class AIRAttentionBackend:
                 "No silent fallback."
             )
         else:
+            tiles = -(-image_tokens // 1024)
             LOGGER.warning(
                 "[Anima XDNA] EXPERIMENTAL AIR attention ACTIVE at %d image tokens "
-                "(1024x1024): self-attention and cross-attention each run as %d 1024-query "
-                "dispatches per block against fully resident K/V. Known single-seed decoded "
-                "RGB MAE vs the baseline-attention control 22.1/255; BF16 online softmax is "
-                "not quality-equivalent. No silent fallback.",
-                image_tokens, image_tokens // 1024,
+                "(%s): self-attention and cross-attention each run as %d 1024-query "
+                "dispatches per block against fully resident K/V%s. %sBF16 online "
+                "softmax is not quality-equivalent. No silent fallback.",
+                image_tokens, self.RESOLUTIONS[image_tokens], tiles,
+                "" if image_tokens % 1024 == 0 else " (the last query tile is zero-padded)",
+                self.QUALITY_NOTES.get(image_tokens, ""),
             )
 
     def runner_for(self, tokens, keys):

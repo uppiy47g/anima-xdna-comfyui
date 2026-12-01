@@ -1262,7 +1262,7 @@ class ComfyUIXDNAWrapperTests(unittest.TestCase):
         ):
             LoadAnimaBF16().load("anima.safetensors")
 
-    def test_forward_maps_1024_latent_to_4096_token_chain(self):
+    def test_forward_maps_768_and_1024_latents_to_tiled_token_chains(self):
         from types import SimpleNamespace
 
         from anima_xdna_poc.block import rotary_embedding
@@ -1293,42 +1293,44 @@ class ComfyUIXDNAWrapperTests(unittest.TestCase):
         FakeAnima.__name__ = "Anima"
         FakeAnima.__module__ = "comfy.ldm.anima.model"
         config = SimpleNamespace(head_dim=128, rope_scale=(1.0, 4.0, 4.0))
-        chain_runtime = mock.Mock(config=config, cache_status=None)
-        chain_runtime.run_range.side_effect = lambda inputs: SimpleNamespace(
-            output=inputs.hidden_states + 1,
-            blocks=(),
-            wall_ms=0.0,
-            dispatch_count=0,
-        )
         runtime = SharedRuntime(Path("fixture.safetensors"))
         model = FakeAnima()
         context = torch.zeros(2, 512, 1024)
-        with mock.patch.object(
-            runtime, "open", return_value=chain_runtime
-        ), mock.patch.object(runtime, "_interrupt"):
-            output = runtime.forward(
-                model, torch.zeros(2, 16, 1, 128, 128), torch.ones(2), context
-            )
-            with self.assertRaisesRegex(UnsupportedTensor, "1024x1024"):
-                runtime.forward(
-                    model, torch.zeros(1, 16, 1, 96, 96), torch.ones(1), context[:1]
+        for side, tokens in ((128, 4096), (96, 2304)):
+            with self.subTest(latent=side):
+                chain_runtime = mock.Mock(config=config, cache_status=None)
+                chain_runtime.run_range.side_effect = lambda inputs: SimpleNamespace(
+                    output=inputs.hidden_states + 1,
+                    blocks=(),
+                    wall_ms=0.0,
+                    dispatch_count=0,
                 )
-        self.assertEqual(tuple(output.shape), (2, 16, 1, 128, 128))
-        calls = chain_runtime.run_range.call_args_list
-        self.assertEqual(len(calls), 2)
-        inputs = calls[0].args[0]
-        self.assertEqual(tuple(inputs.hidden_states.shape), (1, 4096, 2048))
-        expected_cos, expected_sin = rotary_embedding(config, 4096)
-        self.assertTrue(torch.equal(inputs.image_rotary_emb[0], expected_cos))
-        self.assertTrue(torch.equal(inputs.image_rotary_emb[1], expected_sin))
-        residual = seen["residual"]
-        self.assertEqual(tuple(residual.shape), (2, 1, 64, 64, 2048))
-        self.assertTrue(
-            torch.equal(
-                residual[0].reshape(1, 4096, 2048).to(torch.bfloat16),
-                inputs.hidden_states + 1,
-            )
-        )
+                with mock.patch.object(
+                    runtime, "open", return_value=chain_runtime
+                ), mock.patch.object(runtime, "_interrupt"):
+                    output = runtime.forward(
+                        model, torch.zeros(2, 16, 1, side, side), torch.ones(2), context
+                    )
+                    with self.assertRaisesRegex(UnsupportedTensor, "768x768"):
+                        runtime.forward(
+                            model, torch.zeros(1, 16, 1, 80, 80), torch.ones(1), context[:1]
+                        )
+                self.assertEqual(tuple(output.shape), (2, 16, 1, side, side))
+                calls = chain_runtime.run_range.call_args_list
+                self.assertEqual(len(calls), 2)
+                inputs = calls[0].args[0]
+                self.assertEqual(tuple(inputs.hidden_states.shape), (1, tokens, 2048))
+                expected_cos, expected_sin = rotary_embedding(config, tokens)
+                self.assertTrue(torch.equal(inputs.image_rotary_emb[0], expected_cos))
+                self.assertTrue(torch.equal(inputs.image_rotary_emb[1], expected_sin))
+                residual = seen["residual"]
+                self.assertEqual(tuple(residual.shape), (2, 1, side // 2, side // 2, 2048))
+                self.assertTrue(
+                    torch.equal(
+                        residual[0].reshape(1, tokens, 2048).to(torch.bfloat16),
+                        inputs.hidden_states + 1,
+                    )
+                )
 
     def test_rejects_non_anima_model(self):
         patcher = FakePatcher()

@@ -84,10 +84,14 @@ them with `--image-tokens 4096`. Linear
 rows, attention queries and attention keys are split into 1024-token tiles.
 Each tile dispatches the same kernel shape as the 512x512 path, and AV partial
 products over key tiles are summed in FP32 on the host. A block takes 76
-dispatches. Row counts above 1024 must be a multiple of 1024; anything else
-raises `UnsupportedTensor`. Experimental AIR attention also supports 4096 image
-tokens with an extra artifact and 44 dispatches per block; see
-[AIR attention at 1024x1024](#air-attention-at-1024x1024). The deterministic
+dispatches. A shorter last tile is zero-padded to 1024 rows or keys and the
+padded output is dropped, which is exact for the real rows; this gives
+768x768 (2304 image tokens, `--image-tokens 2304`) with 51 dispatches per
+block. Only 1024, 2304 and 4096 image tokens are validated. Experimental AIR
+attention also supports 2304 and 4096 image tokens with an extra artifact
+(33 and 44 dispatches per block); see
+[AIR attention at 1024x1024](#air-attention-at-1024x1024) and
+[AIR attention at 768x768](#air-attention-at-768x768). The deterministic
 default input is synthetic. The current Base and Turbo hardware chain fixtures
 were captured read-only before block 0 during standalone ComfyUI prompt
 generation with the Qwen encoder, model patch/time embeddings, and Cosmos RoPE;
@@ -586,10 +590,11 @@ CPU-versus-NPU chain validation use the selected NPU backend; the CPU oracle
 never uses AIR.
 
 AIR is fixed to batch 1, 512 context tokens and 16 heads of depth 128, with
-1024 image tokens (512x512 output) or 4096 image tokens (1024x1024 output,
-below). Masks, unsupported shapes, missing/corrupt artifacts and device
-failures raise errors; there is no silent baseline/CPU fallback. Runners
-remain resident across sampler steps and close on runtime unload.
+1024 image tokens (512x512 output), 2304 image tokens (768x768 output) or
+4096 image tokens (1024x1024 output, below). Masks, unsupported shapes,
+missing/corrupt artifacts and device failures raise errors; there is no
+silent baseline/CPU fallback. Runners remain resident across sampler steps
+and close on runtime unload.
 
 #### AIR attention at 1024x1024
 
@@ -628,6 +633,30 @@ NPU job and alternates AIR attention tiles with the attention output projection
 identical). It is not quality-equivalent to BF16; see the
 [INT8 at 1024x1024 section](../docs/anima-xdna-reproducibility.md#int8-at-1024x1024-with-hostnpu-overlap-2026-11-17)
 and the [AIR attention overlap section](../docs/anima-xdna-reproducibility.md#air-attention-overlap-at-1024x1024-2026-11-17).
+
+#### AIR attention at 768x768
+
+At 2304 image tokens the backend opens a `self2304` artifact (2304 keys) and
+the same `cross` artifact; a missing `self2304` raises an error. The online
+softmax runs over every compiled key, so keys cannot be zero-padded, but
+queries can: self- and cross-attention each run as three 1024-query
+dispatches with resident K/V, and the last one zero-pads its 256 real
+queries and drops the padded output rows. A block uses 33 dispatches. Build
+the artifact like `self4096`:
+
+```powershell
+python -m examples.air_attention --keys 2304 --schedule nq8pp --parallel-heads 2 `
+  --source-dir $source --work-dir "<PERSISTENT_AIR_ARTIFACT_DIRECTORY>\self2304"
+```
+
+The generator records an absolute `elf_path` in `manifest.json`. When you
+copy the directory elsewhere, set it to `aie.elf` (it then resolves beside
+the manifest) and keep the file UTF-8 without BOM. The experimental INT8
+profile reuses `self2304` at 768x768 and pads its 256-row tail tile the
+same way. Neither runtime bundle includes `self2304`; add it to the AIR
+directory by hand. AIR is not control-equivalent at 768x768 either (one
+fixed-seed decoded image: MAE 16.9/255 against baseline attention); see the
+[768x768 section](../docs/anima-xdna-reproducibility.md#anima-768x768-by-zero-padding-the-tail-tile-2026-12-01).
 
 For a controlled comparison with identical seed, prompt and sampler settings,
 stop ComfyUI, set the following and restart:

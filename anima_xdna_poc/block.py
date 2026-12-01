@@ -33,6 +33,8 @@ AdaLNRunner = Callable[[torch.Tensor, tuple[str, str]], torch.Tensor]
 # 4096-token 1024x1024 latent) are tiled into the 1024-token kernel shapes that
 # are validated for 512x512, so resident weights and compiled kernels are
 # shared across resolutions. A single 4096x4096 attention chain crashes aircc.
+# A shorter tail tile (768x768 has 2304 = 2 x 1024 + 256 tokens) is zero-padded
+# to the full tile, which is exact for the real rows and needs no new shapes.
 XDNA_TOKEN_TILE = 1024
 
 
@@ -42,13 +44,26 @@ def _tile_ranges(size: int) -> tuple[tuple[int, int], ...]:
 
 
 def _row_tiles(rows: int) -> tuple[tuple[int, int], ...]:
-    # Resident Linear weights are bound to one row count, so tiles must be equal.
-    if rows > XDNA_TOKEN_TILE and rows % XDNA_TOKEN_TILE:
-        raise UnsupportedTensor(
-            f"XDNA row tiling requires a multiple of {XDNA_TOKEN_TILE} rows "
-            f"above {XDNA_TOKEN_TILE}; got {rows}"
-        )
+    # Resident Linear weights are bound to one row count, so callers pad every
+    # tile to ``_tile_extent(rows)`` rows.
     return _tile_ranges(rows)
+
+
+def _tile_extent(size: int) -> int:
+    """Rows each tile of ``size`` is dispatched with: one tile, or full tiles."""
+    return size if size <= XDNA_TOKEN_TILE else XDNA_TOKEN_TILE
+
+
+def _pad_to(value: torch.Tensor, size: int, dim: int = 0) -> torch.Tensor:
+    """Zero-pad ``value`` along ``dim`` to ``size``; unchanged when already that size."""
+    missing = size - value.shape[dim]
+    if missing == 0:
+        return value
+    if missing < 0:
+        raise UnsupportedTensor(f"cannot pad {value.shape[dim]} rows to {size}")
+    shape = list(value.shape)
+    shape[dim] = missing
+    return torch.cat((value, value.new_zeros(shape)), dim=dim)
 
 
 @dataclass(frozen=True)
@@ -479,9 +494,15 @@ class _BlockExecution:
             return self.linear(prefix + ".out", attended, prefix + ".to_out.0.weight")
 
         scale = cfg.head_dim**-0.5
+        tokens = query.shape[2]
+        extent = _tile_extent(tokens)
+        # Padded query rows only produce extra output rows, which are dropped.
         pieces = [
-            self._attend(prefix, query[:, :, start:end], key, value, mask, scale)
-            for start, end in _tile_ranges(query.shape[2])
+            self._attend(
+                prefix, _pad_to(query[:, :, start:end], extent, dim=2),
+                key, value, mask, scale,
+            )[:, : end - start]
+            for start, end in _tile_ranges(tokens)
         ]
         attended = (
             pieces[0]
@@ -696,8 +717,9 @@ def run_xdna_block(
             flattened = value.reshape(-1, shape[-1])
             outputs = []
             profiles = []
+            extent = _tile_extent(flattened.shape[0])
             for row_start, row_end in _row_tiles(flattened.shape[0]):
-                rows = flattened[row_start:row_end]
+                rows = _pad_to(flattened[row_start:row_end], extent)
                 partials = []
                 for start in range(0, shape[-1], 2048):
                     end = min(start + 2048, shape[-1])
@@ -747,7 +769,9 @@ def run_xdna_block(
                     if dispatched.artifact_cache:
                         caches.add(dispatched.artifact_cache)
                 # Materialize before the next tile reuses resident output buffers.
-                outputs.append(torch.stack(partials).sum(dim=0).to(torch.bfloat16))
+                outputs.append(
+                    torch.stack(partials).sum(dim=0)[: row_end - row_start].to(torch.bfloat16)
+                )
             runner.last_dispatches = len(profiles)
             for field in (
                 "h2d_bytes",
@@ -793,6 +817,9 @@ def run_xdna_block(
         ) -> torch.Tensor:
             heads, rows, inner = value.shape
             columns = weight.shape[-1]
+            row_extent, column_extent, inner_extent = (
+                _tile_extent(size) for size in (rows, columns, inner)
+            )
             tiles = [
                 (row_tile, column_tile, inner_tile)
                 for row_tile in _tile_ranges(rows)
@@ -813,10 +840,18 @@ def run_xdna_block(
                     if len(tiles) == 1
                     else f"{_}:r{row_start}:c{column_start}:k{inner_start}"
                 )
+                # Tails are zero-padded to the full tile: padded inner terms add
+                # exact zeros and padded rows/columns are sliced off below.
                 dispatched = dispatch_batched_tile(
                     tile_name,
-                    value[:, row_start:row_end, inner_start:inner_end],
-                    weight[:, inner_start:inner_end, column_start:column_end],
+                    _pad_to(
+                        _pad_to(value[:, row_start:row_end, inner_start:inner_end], row_extent, 1),
+                        inner_extent, 2,
+                    ),
+                    _pad_to(
+                        _pad_to(weight[:, inner_start:inner_end, column_start:column_end], inner_extent, 1),
+                        column_extent, 2,
+                    ),
                 )
                 profiles.append(dispatched)
                 if dispatched.artifact_cache:
@@ -828,14 +863,19 @@ def run_xdna_block(
                     slice(row_start, row_end),
                     slice(column_start, column_end),
                 )
+                real = (
+                    slice(None),
+                    slice(0, row_end - row_start),
+                    slice(0, column_end - column_start),
+                )
                 if inner_start == 0 and inner_end == inner:
-                    output[tile] = dispatched.output_bf16
+                    output[tile] = dispatched.output_bf16[real]
                     continue
                 # Inner tiles accumulate in FP32; outputs may alias reused buffers.
                 if inner_start == 0:
-                    accumulated = dispatched.output_fp32.clone()
+                    accumulated = dispatched.output_fp32[real].clone()
                 else:
-                    accumulated += dispatched.output_fp32
+                    accumulated += dispatched.output_fp32[real]
                 if inner_end == inner:
                     output[tile] = accumulated.to(torch.bfloat16)
             batched_runner.last_dispatches = len(profiles)
@@ -881,8 +921,9 @@ def run_xdna_block(
                 f"{resident_key}:{prefix}:qkv"
             )
             results = []
+            extent = _tile_extent(flat_hidden.shape[0])
             for start, end in _row_tiles(flat_hidden.shape[0]):
-                tile = flat_hidden[start:end]
+                tile = _pad_to(flat_hidden[start:end], extent)
                 sources = (
                     (tile, tile, tile)
                     if shared_input
@@ -924,9 +965,14 @@ def run_xdna_block(
                 for field in results[0]
                 if field != "outputs"
             }
+            tiles = _row_tiles(flat_hidden.shape[0])
+            # Padded tail rows are dropped; for cross-attention only Q is row-tiled.
             tiled = tuple(
-                torch.cat([result["outputs"][index] for result in results])
-                for index in range(3)
+                torch.cat([
+                    result["outputs"][index][: end - start]
+                    for result, (start, end) in zip(results, tiles)
+                ])
+                for index in range(3 if shared_input else 1)
             )
             # Cross-attention K/V depend only on the context, so every tile
             # recomputes the same values; keep the first tile's copy.

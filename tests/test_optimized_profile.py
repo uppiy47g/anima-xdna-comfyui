@@ -86,27 +86,25 @@ class OptimizedProfileTests(unittest.TestCase):
                 install_profile(PROFILE)
 
     def test_profile_accepts_only_the_validated_token_counts(self):
-        require_int8_tokens(SimpleNamespace(hidden_states=torch.empty(1, 1024, 1)))
-        require_int8_tokens(SimpleNamespace(hidden_states=torch.empty(1, 4096, 1)))
+        for tokens in (1024, 2304, 4096):
+            require_int8_tokens(SimpleNamespace(hidden_states=torch.empty(1, tokens, 1)))
         for tokens in (512, 2048, 9216):
-            with self.assertRaisesRegex(UnsupportedTensor, "1024 or 4096 image tokens"):
+            with self.assertRaisesRegex(UnsupportedTensor, "1024, 2304 or 4096 image tokens"):
                 require_int8_tokens(SimpleNamespace(hidden_states=torch.empty(1, tokens, 1)))
 
-    def _air_directory(self, root, self4096=None):
-        for name, keys in (("self", 1024), ("cross", 512), ("self4096", 4096)):
-            if name == "self4096" and self4096 is None:
+    def _air_directory(self, root, optional=None, keys=None):
+        for name, length in (("self", 1024), ("cross", 512), (optional, keys)):
+            if name is None:
                 continue
             directory = root / name
             directory.mkdir()
             elf = directory / "aie.elf"
             elf.write_bytes(name.encode())
             manifest = {
-                "shape": {"keys": keys, "query_cores": 8},
+                "shape": {"keys": length, "query_cores": 8},
                 "variant": {"kv_buffers": 2, "q_mode": "direct"},
                 "elf_sha256": hashlib.sha256(name.encode()).hexdigest(),
             }
-            if name == "self4096":
-                manifest["shape"]["keys"] = self4096
             (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
     def _install_with_air_directory(self, root):
@@ -121,28 +119,29 @@ class OptimizedProfileTests(unittest.TestCase):
         ):
             install_profile(PROFILE)
 
-    def test_profile_validates_the_optional_self4096_attention_artifact(self):
+    def test_profile_validates_the_optional_large_self_attention_artifacts(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self._air_directory(root)
             with self.assertRaisesRegex(FileNotFoundError, "artifacts"):
                 self._install_with_air_directory(root)
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            self._air_directory(root, self4096=4096)
-            with self.assertRaisesRegex(FileNotFoundError, "artifacts"):
-                self._install_with_air_directory(root)
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            self._air_directory(root, self4096=1024)
-            with self.assertRaisesRegex(ValueError, "Incompatible optimized AIR self4096 manifest"):
-                self._install_with_air_directory(root)
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            self._air_directory(root, self4096=4096)
-            (root / "self4096" / "aie.elf").write_bytes(b"changed")
-            with self.assertRaisesRegex(ValueError, "self4096 ELF hash mismatch"):
-                self._install_with_air_directory(root)
+        for name, keys in (("self2304", 2304), ("self4096", 4096)):
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self._air_directory(root, name, keys)
+                with self.assertRaisesRegex(FileNotFoundError, "artifacts"):
+                    self._install_with_air_directory(root)
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self._air_directory(root, name, 1024)
+                with self.assertRaisesRegex(ValueError, f"Incompatible optimized AIR {name} manifest"):
+                    self._install_with_air_directory(root)
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self._air_directory(root, name, keys)
+                (root / name / "aie.elf").write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, f"{name} ELF hash mismatch"):
+                    self._install_with_air_directory(root)
 
     def _tiled_runtime(self, overlap=False):
         runtime = OptimizedInt8Runtime.__new__(OptimizedInt8Runtime)
@@ -150,107 +149,162 @@ class OptimizedProfileTests(unittest.TestCase):
         runtime.overlap = overlap
         runtime.verify_attention = False
         runtime.mode = PROFILE
+        runtime.tail_io = {}
         return runtime
 
     def test_tiled_modulate_quantize_assembles_each_1024_row_tile(self):
         class FakeIO:
-            rows, columns = 1024, 4
+            created = []
 
-            def __init__(self):
+            def __init__(self, rows=1024, columns=4, threads=10):
+                self.rows, self.columns, self.threads = rows, columns, threads
                 self.calls = []
+                FakeIO.created.append(rows)
 
             def modulate_quantize(self, normalized, shift, scale):
+                assert normalized.shape == (1, self.rows, self.columns) and normalized.is_contiguous()
                 self.calls.append(normalized.data_ptr())
                 values = normalized[0].float().to(torch.int8)
                 return values, normalized[0, :, :1].float()
 
-        runtime = self._tiled_runtime()
-        runtime.io = FakeIO()
-        normalized = (torch.arange(4096 * 4).reshape(1, 4096, 4) % 100).bfloat16()
+        for tokens, tiles in ((4096, 4), (2304, 3)):
+            runtime = self._tiled_runtime()
+            runtime.io = FakeIO()
+            FakeIO.created.clear()
+            normalized = (torch.arange(tokens * 4).reshape(1, tokens, 4) % 100).bfloat16()
 
-        values, scales = runtime.modulate_quantize(normalized, None, None)
+            with patch("anima_xdna_poc.int8_runtime.FusedIO", FakeIO):
+                runtime.modulate_quantize(normalized, None, None)
+                values, scales = runtime.modulate_quantize(normalized, None, None)
 
-        self.assertEqual(len(runtime.io.calls), 4)
-        self.assertTrue(torch.equal(values, normalized[0].float().to(torch.int8)))
-        self.assertTrue(torch.equal(scales, normalized[0, :, :1].float()))
+            calls = len(runtime.io.calls) + sum(len(io.calls) for io in runtime.tail_io.values())
+            self.assertEqual(calls, 2 * tiles)
+            # The 768x768 tail runs unpadded on one cached 256-row FusedIO.
+            self.assertEqual(FakeIO.created, [] if tokens == 4096 else [256])
+            self.assertTrue(torch.equal(values, normalized[0].float().to(torch.int8)))
+            self.assertTrue(torch.equal(scales, normalized[0, :, :1].float()))
         self.assertEqual(runtime.modulate_quantize(normalized[:, :1024].contiguous(), None, None)[0].shape, (1024, 4))
 
-    def test_tiled_feed_forward_runs_every_tile_into_its_own_output_rows(self):
+    def test_padded_tail_tile_exits_keep_only_the_real_rows(self):
+        class FakeIO:
+            def __init__(self, rows=1024, columns=2, threads=10):
+                self.rows, self.columns, self.threads = rows, columns, threads
+
+            def dequant_gated_residual(self, accumulator, row_scale, weight_scale, gate, hidden, out=None):
+                assert accumulator.shape == (self.rows, self.columns) and accumulator.is_contiguous()
+                assert row_scale.shape == (self.rows, 1) and hidden.shape == (1, self.rows, self.columns)
+                return out.copy_(hidden + gate * (accumulator * row_scale * weight_scale).unsqueeze(0))
+
         runtime = self._tiled_runtime()
-        seen = []
+        runtime.io = FakeIO()
+        accumulator = torch.arange(1024 * 2, dtype=torch.int32).reshape(1024, 2)
+        row_scale = torch.arange(1024).float().reshape(1024, 1) + 1
+        weight_scale = torch.tensor([[0.5, 2.0]])
+        hidden = torch.ones(1, 256, 2)
+        gate = torch.full((1, 1, 2), 0.25)
+        expected = hidden + gate * (accumulator[:256] * row_scale[:256] * weight_scale).unsqueeze(0)
 
-        def fake_exit(gate, hidden, out=None):
-            seen.append(hidden.shape)
-            out.copy_(hidden + gate)
+        with patch("anima_xdna_poc.int8_runtime.FusedIO", FakeIO):
+            runtime.pending_exit = (accumulator, row_scale, weight_scale)
+            mlp = runtime.exit(gate, hidden, out=torch.empty_like(hidden))
+            attention = runtime.attention_exit(
+                "attn1", AttentionAccumulator(accumulator, row_scale, weight_scale), gate, hidden,
+                out=torch.empty_like(hidden))
 
-        runtime.exit = fake_exit
-        execution = SimpleNamespace(
-            linear=lambda name, value, weight_name: seen.append((name, value)) or value,
-            host=lambda name, operation: operation(),
-        )
+        self.assertTrue(torch.equal(mlp, expected))
+        self.assertTrue(torch.equal(attention, expected))
+        self.assertEqual(list(runtime.tail_io), [256])
+
+    def test_tiled_feed_forward_runs_every_tile_into_its_own_output_rows(self):
+        for tokens in (4096, 2304):
+            runtime = self._tiled_runtime()
+            seen = []
+
+            def fake_exit(gate, hidden, out=None):
+                seen.append(hidden.shape)
+                out.copy_(hidden + gate)
+
+            runtime.exit = fake_exit
+            execution = SimpleNamespace(
+                linear=lambda name, value, weight_name: seen.append((name, value)) or value,
+                host=lambda name, operation: operation(),
+            )
+            activation = QuantizedActivation(
+                torch.arange(tokens * 2, dtype=torch.int32).reshape(tokens, 2).to(torch.int8),
+                torch.arange(tokens).float().reshape(tokens, 1) + 2)
+            hidden = torch.arange(tokens * 2).reshape(1, tokens, 2).bfloat16()
+            gate = torch.ones(1, 1, 2).bfloat16()
+
+            result = runtime.feed_forward_tiled(execution, block._row_tiles(tokens), activation, gate, hidden)
+
+            self.assertTrue(torch.equal(result, hidden + gate))
+            projections = [item for item in seen if isinstance(item[0], str)]
+            self.assertEqual([name for name, _ in projections], ["ff.proj_in", "ff.proj_out"] * len(block._row_tiles(tokens)))
+            self.assertEqual([shape[1] for shape in seen if isinstance(shape, torch.Size)],
+                             [end - start for start, end in block._row_tiles(tokens)])
+            tiles = [value for name, value in projections if name == "ff.proj_in"]
+            for tile, (start, end) in zip(tiles, block._row_tiles(tokens)):
+                # A short tail is padded with zero values and unit scales (kernels reject scale 0).
+                padding = 1024 - (end - start)
+                self.assertTrue(torch.equal(tile.values, torch.cat(
+                    (activation.values[start:end], torch.zeros(padding, 2, dtype=torch.int8)))))
+                self.assertTrue(torch.equal(tile.scales, torch.cat(
+                    (activation.scales[start:end], torch.ones(padding, 1)))))
+
+    def _overlapped_feed_forward(self, rows):
+        events = []
+        npu = _FakeNPU(events)
+        runtime = self._tiled_runtime(overlap=True)
+        starts = {"in": 0, "out": 0}
+        gelus, exits = [0], [0]
+        gelu_values = torch.zeros(1024, 2, dtype=torch.int8)
+        gelu_scales = torch.zeros(1024, 1)
+
+        def project_start(value, stage, slot=None, scale=None):
+            index = starts[stage]
+            starts[stage] += 1
+            if stage == "in":
+                compute, row_scale = value.values.float() + 1, value.scales
+            else:
+                compute, row_scale = value.reshape(1024, 2).float() * 3, scale
+            finish = npu.launch(stage, slot, compute, f"{stage}{index}")
+            return lambda: ((finish(), row_scale, torch.ones(1, 2)), dict(_PROFILE, exposed_ms=0.0))
+
+        def host(name, operation):
+            if name != "ff.gelu":
+                return operation()
+            events.append(f"gelu{gelus[0]}")
+            gelus[0] += 1
+            accumulator, scale, _ = runtime.middle_input
+            gelu_values.copy_((accumulator * 2).to(torch.int8))
+            gelu_scales.copy_(scale + 1)
+            runtime.middle_scale = gelu_scales
+            return gelu_values.reshape(1, 1024, 2)
+
+        def exit_(gate, hidden, out=None):
+            events.append(f"exit{exits[0]}")
+            exits[0] += 1
+            accumulator, scale, _ = runtime.pending_exit
+            runtime.pending_exit = None
+            real = hidden.shape[1]
+            out.copy_((hidden.float() + accumulator[:real].reshape(1, real, 2)
+                       * scale[:real].reshape(1, real, 1)).bfloat16())
+
+        runtime.int8_project_start = project_start
+        runtime.exit = exit_
+        execution = SimpleNamespace(host=host, metrics=[])
         activation = QuantizedActivation(
-            torch.arange(4096 * 2, dtype=torch.int32).reshape(4096, 2).to(torch.int8), torch.ones(4096, 1))
-        hidden = torch.arange(4096 * 2).reshape(1, 4096, 2).bfloat16()
-        gate = torch.ones(1, 1, 2).bfloat16()
-
-        result = runtime.feed_forward_tiled(execution, block._row_tiles(4096), activation, gate, hidden)
-
-        self.assertTrue(torch.equal(result, hidden + gate))
-        projections = [item for item in seen if isinstance(item[0], str)]
-        self.assertEqual([name for name, _ in projections], ["ff.proj_in", "ff.proj_out"] * 4)
-        tiles = [value for name, value in projections if name == "ff.proj_in"]
-        for index, tile in enumerate(tiles):
-            self.assertTrue(torch.equal(tile.values, activation.values[index * 1024:(index + 1) * 1024]))
+            (torch.arange(rows * 2).reshape(rows, 2) % 31).to(torch.int8),
+            torch.arange(rows).reshape(rows, 1).float() % 3 + 1,
+        )
+        hidden = (torch.arange(rows * 2).reshape(1, rows, 2) % 17).bfloat16()
+        result = runtime.feed_forward_tiled(execution, block._row_tiles(rows), activation, None, hidden)
+        return result, events, execution.metrics, activation, hidden
 
     def test_overlapped_feed_forward_orders_jobs_and_reads_current_slots(self):
         for count in (1, 2, 3, 4):
-            events = []
-            npu = _FakeNPU(events)
-            runtime = self._tiled_runtime(overlap=True)
-            starts = {"in": 0, "out": 0}
-            gelus, exits = [0], [0]
-            gelu_values = torch.zeros(1024, 2, dtype=torch.int8)
-            gelu_scales = torch.zeros(1024, 1)
-
-            def project_start(value, stage, slot=None, scale=None):
-                index = starts[stage]
-                starts[stage] += 1
-                if stage == "in":
-                    compute, row_scale = value.values.float() + 1, value.scales
-                else:
-                    compute, row_scale = value.reshape(1024, 2).float() * 3, scale
-                finish = npu.launch(stage, slot, compute, f"{stage}{index}")
-                return lambda: ((finish(), row_scale, torch.ones(1, 2)), dict(_PROFILE, exposed_ms=0.0))
-
-            def host(name, operation):
-                if name != "ff.gelu":
-                    return operation()
-                events.append(f"gelu{gelus[0]}")
-                gelus[0] += 1
-                accumulator, scale, _ = runtime.middle_input
-                gelu_values.copy_((accumulator * 2).to(torch.int8))
-                gelu_scales.copy_(scale + 1)
-                runtime.middle_scale = gelu_scales
-                return gelu_values.reshape(1, 1024, 2)
-
-            def exit_(gate, hidden, out=None):
-                events.append(f"exit{exits[0]}")
-                exits[0] += 1
-                accumulator, scale, _ = runtime.pending_exit
-                runtime.pending_exit = None
-                out.copy_((hidden.float() + accumulator.reshape(1, 1024, 2) * scale.reshape(1, 1024, 1)).bfloat16())
-
-            runtime.int8_project_start = project_start
-            runtime.exit = exit_
-            execution = SimpleNamespace(host=host, metrics=[])
             rows = 1024 * count
-            activation = QuantizedActivation(
-                (torch.arange(rows * 2).reshape(rows, 2) % 31).to(torch.int8),
-                torch.arange(rows).reshape(rows, 1).float() % 3 + 1,
-            )
-            hidden = (torch.arange(rows * 2).reshape(1, rows, 2) % 17).bfloat16()
-
-            result = runtime.feed_forward_tiled(execution, block._row_tiles(rows), activation, None, hidden)
+            result, events, metrics, activation, hidden = self._overlapped_feed_forward(rows)
 
             for start, end in block._row_tiles(rows):
                 accumulator = (activation.values[start:end].float() + 1) * 2
@@ -258,9 +312,11 @@ class OptimizedProfileTests(unittest.TestCase):
                 scale = activation.scales[start:end] + 1
                 expected = (hidden[:, start:end].float() + middle.reshape(1, 1024, 2) * scale.reshape(1, 1024, 1)).bfloat16()
                 self.assertTrue(torch.equal(result[:, start:end], expected), (count, start))
-            self.assertEqual([m.name for m in execution.metrics].count("ff.proj_out"), count)
+            self.assertEqual([m.name for m in metrics].count("ff.proj_out"), count)
             if count == 1:
                 self.assertEqual(events, ["start:in0", "finish:in0", "gelu0", "start:out0", "finish:out0", "exit0"])
+            if count == 3:
+                full, full_events = result, events
             if count == 4:
                 self.assertEqual(events, [
                     "start:in0", "finish:in0", "start:in1", "gelu0", "finish:in1", "start:out0", "gelu1",
@@ -268,13 +324,18 @@ class OptimizedProfileTests(unittest.TestCase):
                     "finish:out1", "start:in3", "exit1", "finish:in3", "start:out2", "gelu3",
                     "finish:out2", "start:out3", "exit2", "finish:out3", "exit3",
                 ])
+        # 768x768: the zero-padded 256-row tail reproduces those rows of a full three-tile run.
+        tail, events, _, _, _ = self._overlapped_feed_forward(2304)
+        self.assertTrue(torch.equal(tail, full[:, :2304]))
+        self.assertEqual(events, full_events)
 
     def test_overlapped_attention_matches_sequential_and_hides_host_work(self):
-        def run(overlap):
+        def run(overlap, tokens):
             events = []
             npu = _FakeNPU(events)
             runtime = self._tiled_runtime(overlap=overlap)
             counts = {"qkv": 0, "prepare": 0, "quantize": 0, "out": 0, "exit": 0}
+            rotaries = []
 
             def count(name):
                 counts[name] += 1
@@ -286,6 +347,7 @@ class OptimizedProfileTests(unittest.TestCase):
 
             def prepare(accumulators, row_scales, weight_scales, *rest):
                 events.append(f"prepare{count('prepare')}")
+                rotaries.append(rest[-1])
                 query = accumulators[0].reshape(1, 1024, 1).expand(16, 1024, 128).bfloat16()
                 return query, query * 2, query * 3
 
@@ -303,7 +365,8 @@ class OptimizedProfileTests(unittest.TestCase):
 
             def attention_exit(prefix, accumulator, gate, hidden, out=None):
                 events.append(f"exit{count('exit')}")
-                out.copy_((hidden.float() + gate.float() * accumulator.value.reshape(1, 1024, 1)).bfloat16())
+                real = hidden.shape[1]
+                out.copy_((hidden.float() + gate.float() * accumulator.value[:real].reshape(1, real, 1)).bfloat16())
                 return out
 
             def air(query, key, value):
@@ -315,7 +378,7 @@ class OptimizedProfileTests(unittest.TestCase):
 
                 def __init__(self):
                     self.queries = [torch.zeros(16, 1024, 128, dtype=torch.bfloat16) for _ in range(4)]
-                    self.key = torch.zeros(16, 4096, 128, dtype=torch.bfloat16)
+                    self.key = torch.zeros(16, tokens, 128, dtype=torch.bfloat16)
                     self.value = torch.zeros_like(self.key)
 
                 def resident(self, tiles):
@@ -324,8 +387,8 @@ class OptimizedProfileTests(unittest.TestCase):
                 def start(self, tile, slot, upload_kv):
                     assert upload_kv == (tile == 0)
                     rows = slice(tile * 1024, (tile + 1) * 1024)
-                    compute = (self.queries[tile].float() + self.key[:, rows].float()
-                               + self.value[:, rows].float()).bfloat16()
+                    key, value = (block._pad_to(part[:, rows], 1024, dim=1) for part in (self.key, self.value))
+                    compute = (self.queries[tile].float() + key.float() + value.float()).bfloat16()
                     return npu.launch("air", slot, compute, f"air{tile}")
 
                 def finish(self, pending):
@@ -336,8 +399,8 @@ class OptimizedProfileTests(unittest.TestCase):
                     return air(query, key, value)
 
                 @staticmethod
-                def runner_for(tokens, keys):
-                    assert (tokens, keys) == (4096, 4096)
+                def runner_for(queries, keys):
+                    assert (queries, keys) == (tokens, tokens)
                     return fake_air
 
             fake_air = FakeAIR()
@@ -353,22 +416,35 @@ class OptimizedProfileTests(unittest.TestCase):
                 linear=lambda name, attended, weight_name: out_start("attn1", attended)()[0],
             )
             normalized = QuantizedActivation(
-                (torch.arange(4096).reshape(4096, 1) % 50).to(torch.int8), torch.ones(4096, 1))
-            hidden = (torch.arange(4096 * 4).reshape(1, 4096, 4) % 13).bfloat16()
+                (torch.arange(tokens).reshape(tokens, 1) % 50).to(torch.int8), torch.ones(tokens, 1))
+            hidden = (torch.arange(tokens * 4).reshape(1, tokens, 4) % 13).bfloat16()
             gate = torch.full((1, 1, 4), 0.5).bfloat16()
+            cosine = torch.arange(tokens * 128).reshape(tokens, 128).float() + 1
             result = runtime.attention_tiled(
-                execution, "attn1", block._row_tiles(4096), normalized, None, None, gate, hidden)
-            return result, events, execution.metrics
+                execution, "attn1", block._row_tiles(tokens), normalized, None, (cosine, -cosine), gate, hidden)
+            return result, events, execution.metrics, rotaries
 
-        sequential, _, sequential_metrics = run(False)
-        overlapped, events, metrics = run(True)
+        results = {}
+        for tokens in (4096, 2304):
+            sequential, _, sequential_metrics, rotaries = run(False, tokens)
+            overlapped, events, metrics, _ = run(True, tokens)
+            results[tokens] = sequential, events
 
-        self.assertTrue(torch.equal(overlapped, sequential))
-        for collected in (sequential_metrics, metrics):
-            air_metrics = [m for m in collected if m.name == "attn1.air_attention"]
-            self.assertEqual([(m.dispatches, m.h2d_bytes, m.d2h_bytes) for m in air_metrics],
-                             [(4, 3 * 16 * 4096 * 128 * 2, 16 * 4096 * 128 * 2)])
-        self.assertEqual(events, [
+            self.assertTrue(torch.equal(overlapped, sequential))
+            tiles = len(block._row_tiles(tokens))
+            query_bytes = 2 * 16 * 1024 * tiles * 128
+            for collected in (sequential_metrics, metrics):
+                air_metrics = [m for m in collected if m.name == "attn1.air_attention"]
+                self.assertEqual([(m.dispatches, m.h2d_bytes, m.d2h_bytes) for m in air_metrics],
+                                 [(tiles, query_bytes + 2 * 2 * 16 * tokens * 128, query_bytes)])
+            for (start, end), (cos, sin) in zip(block._row_tiles(tokens), rotaries):
+                # Rotary for a short tail is zero-padded to the 1024-row kernel tile.
+                expected = block._pad_to(torch.arange(tokens * 128).reshape(tokens, 128)[start:end].float() + 1, 1024)
+                self.assertTrue(torch.equal(cos, expected))
+                self.assertTrue(torch.equal(sin, -expected))
+        # Every stage is row-wise here, so 768x768 must reproduce the first rows of 1024x1024.
+        self.assertTrue(torch.equal(results[2304][0], results[4096][0][:, :2304]))
+        self.assertEqual(results[4096][1], [
             "start:qkv0",
             "finish:qkv0", "start:qkv1", "prepare0",
             "finish:qkv1", "start:qkv2", "prepare1",

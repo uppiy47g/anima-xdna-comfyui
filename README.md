@@ -156,8 +156,9 @@ the original LoRA workflow, again with bitwise-identical latents; see the
 The standard path also accepts a 1024×1024 latent (`[1,16,1,128,128]`, 4096
 image tokens). Every XDNA dispatch is split into the 1024-row and 1024-key
 kernel shapes that are validated at 512×512, so both resolutions share the
-resident weights and the compiled kernels. A block uses 76 dispatches. Row
-counts that do not tile evenly raise an error; there is no CPU fallback.
+resident weights and the compiled kernels. A block uses 76 dispatches. Other
+resolutions than 512×512, [768×768](#768768-output) and 1024×1024 raise an
+error; there is no CPU fallback.
 
 - **Attention backend.** Baseline attention (leave
   `ANIMA_XDNA_ATTENTION_BACKEND` unset or set it to `baseline`) is the default
@@ -185,6 +186,36 @@ counts that do not tile evenly raise an error; there is no CPU fallback.
 
 See the [1024×1024 tiling section](docs/anima-xdna-reproducibility.md#anima-1024x1024-by-tiling-xdna-dispatches-2026-11-16)
 and the [AIR 4096-key section](docs/anima-xdna-reproducibility.md#air-attention-at-4096-keys-for-1024x1024-2026-11-16)
+of the reproducibility report.
+
+#### 768×768 output
+
+A 768×768 latent (`[1,16,1,96,96]`, 2304 image tokens) is two full
+1024-token tiles plus a 256-token tail. The tail is zero-padded to a full
+tile and the padded output is dropped, so the real rows are computed exactly
+with the same kernels and resident weights. A block uses 51 dispatches with
+baseline attention, 33 with AIR attention and 24 with the INT8 profile.
+
+- **Artifacts.** Baseline attention needs nothing else. AIR attention and the
+  experimental INT8 profile need a `self2304` AIR artifact beside `self` and
+  `cross`, because AIR keys cannot be padded. The alpha.3 runtime bundle does
+  not include it: build it as described in
+  [AIR attention at 768x768](anima_xdna_poc/README.md#air-attention-at-768x768)
+  and add it by hand. Without it a 768×768 prompt stops with an explicit
+  error.
+- **Speed.** On the test machine, running on battery power and slower than
+  for the other figures in this README, a 4-step, CFG 1 Turbo V1.1 prompt
+  sampled in 192.5 s with baseline attention, 76–83 s with AIR BF16, and
+  48.0 s (first prompt) and 20.4 s (warm) with INT8. Warm INT8 at 1024×1024
+  took 31.7–32.1 s in the same session.
+- **Quality.** Neither AIR nor INT8 is quality-equivalent. For one fixed
+  seed, the AIR image differs from the baseline-attention image by MAE
+  16.9/255 (PSNR 17.7 dB), and the INT8 image from the AIR image by MAE
+  21.8/255 (PSNR 15.9 dB). No image showed tile seams.
+- **Memory.** On a 24 GB system, at least 2.9 GiB (baseline attention),
+  3.3 GiB (AIR BF16) and 4.8 GiB (INT8) remained free during sampling.
+
+See the [768×768 section](docs/anima-xdna-reproducibility.md#anima-768x768-by-zero-padding-the-tail-tile-2026-12-01)
 of the reproducibility report.
 
 ### Experimental INT8/AIR profile
@@ -232,6 +263,9 @@ Details, limits and the single-machine caveats are in the reproducibility
 report: [host/NPU overlap](docs/anima-xdna-reproducibility.md#int8-at-1024x1024-with-hostnpu-overlap-2026-11-17)
 and [AIR attention overlap](docs/anima-xdna-reproducibility.md#air-attention-overlap-at-1024x1024-2026-11-17).
 
+The profile runs 768×768 the same way, with a `self2304` artifact that the
+runtime bundle does not include; see [768×768 output](#768768-output).
+
 ## Supported configuration
 
 The validated configuration is:
@@ -245,11 +279,12 @@ The validated configuration is:
   `170594057a22673349ddf0a3d88624b7fa5865bb`.
 - Anima Base v1.0, Turbo V1.1, the validated WAI Nova Anima Turbo LoRA
   Ver V1.0 full checkpoint, or Radiance Turbo Anima v2.0.
-- Batch 1 and adapted Qwen context `[1, 512, 1024]`, with either 512×512
-  output (1024 image tokens) or, on the standard BF16 path, 1024×1024 output
-  (4096 image tokens) with baseline attention or the experimental AIR
-  attention that has a `self4096` artifact. The experimental INT8 profile
-  also accepts 1024×1024 with the `self4096` artifact.
+- Batch 1 and adapted Qwen context `[1, 512, 1024]`, with 512×512 output
+  (1024 image tokens) or, on the standard BF16 path, 768×768 (2304 image
+  tokens) or 1024×1024 output (4096 image tokens) with baseline attention or
+  with experimental AIR attention that has a `self2304` or `self4096`
+  artifact. The experimental INT8 profile also accepts 768×768 and 1024×1024
+  with the same artifacts.
 - BF16 execution weights and block activations; the sampler latent is FP32.
 
 Compatible F16 or F32 Anima sources are normalized to BF16 when the local
@@ -442,7 +477,8 @@ installation, first install the custom node and the ABI-matched Windows XRT,
 profile bundle does not install ComfyUI, Python, the AMD driver/XRT stack,
 model weights, or the Python dependencies. It supplies the fixed-shape
 INT8/AIR artifacts, including the `self4096` AIR artifact for 1024x1024, the
-four prebuilt host-kernel DLLs, and the profile launcher.
+four prebuilt host-kernel DLLs, and the profile launcher. It does not include
+the `self2304` AIR artifact for 768x768; see [768×768 output](#768768-output).
 
 Stop ComfyUI, open PowerShell in the custom-node checkout, and run:
 

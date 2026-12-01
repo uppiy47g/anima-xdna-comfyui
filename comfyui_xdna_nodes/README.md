@@ -46,10 +46,11 @@ back to CPU.
   **Load Anima (BF16)** (explicit ComfyUI `dtype=torch.bfloat16`)
 - matching read-only XDNA source: validated Diffusers/native Base for Base,
   or the same native Turbo checkpoint for Turbo
-- batch 1, latent `[1,16,1,64,64]` (512x512 output) or `[1,16,1,128,128]`
-  (1024x1024 output: baseline attention, or experimental AIR attention with a
-  `self4096` artifact; the experimental INT8 profile also accepts it, see
-  below)
+- batch 1, latent `[1,16,1,64,64]` (512x512 output), `[1,16,1,96,96]`
+  (768x768 output) or `[1,16,1,128,128]` (1024x1024 output); at 768x768 and
+  1024x1024 use baseline attention, or experimental AIR attention with a
+  `self2304` or `self4096` artifact; the experimental INT8 profile also
+  accepts them, see below
 - adapted Qwen context `[1,512,1024]`
 - BF16 model weights and block activations, FP32 sampler latent
 
@@ -68,6 +69,17 @@ and a missing `self4096` artifact stops the run with an explicit error. The
 experimental INT8 profile also runs 4096 tokens with the `self4096` artifact
 (see below). Expect roughly twice
 the step time with CFG > 1, and much higher host memory use than at 512x512.
+
+At 768x768 the wrapper derives the 48x48 patch grid and 2304 image tokens.
+The runtime zero-pads the 256-token tail to a full 1024-token tile and drops
+the padded output, which is exact for the real rows. Baseline attention needs
+nothing else; AIR attention and the INT8 profile need a `self2304` artifact
+beside `self` and `cross` (see
+[AIR attention at 768x768](../anima_xdna_poc/README.md#air-attention-at-768x768)),
+and a missing one stops the run with an explicit error. On the test machine,
+running on battery power, a 4-step, CFG 1 Turbo V1.1 prompt sampled in
+192.5 s with baseline attention, 76–83 s with AIR BF16 and 20.4 s with warm
+INT8.
 
 Preview/Aesthetic checkpoints, LoRA patches, LLLite, other
 batch/resolution/context sizes, and training are rejected. The normal ComfyUI
@@ -131,6 +143,9 @@ about 18% faster warm sampling); set
 quality-equivalent to BF16 AIR (one fixed-seed decoded image: MAE 24.3/255).
 See the root README and the
 [reproducibility report](../docs/anima-xdna-reproducibility.md#air-attention-overlap-at-1024x1024-2026-11-17).
+768x768 works the same way with a `self2304` artifact, which neither runtime
+bundle includes; add it to the AIR directory by hand (see the
+[768x768 section](../docs/anima-xdna-reproducibility.md#anima-768x768-by-zero-padding-the-tail-tile-2026-12-01)).
 For an F16 or F32 source, matching is performed after the same explicit BF16
 normalization used by the XDNA packed cache. Raw source hashes and dtypes still
 remain part of the cache identity.
