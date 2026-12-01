@@ -1,0 +1,79 @@
+{
+  "experiment": "LazyCache at 20 Euler steps: apply ComfyUI's LazyCache node at reuse thresholds 0.1, 0.2 and 0.3; compare each seed against its 20-step control without LazyCache",
+  "date": "2026-12-01",
+  "repository_base": "507fc98dfec6dacf0d49f306364422a1785823d1",
+  "harness_sha256": "735ac6088b442d93105f1815a9e052d72622b69cb79afe979ea0ac3f396b6f6c",
+  "config": {
+    "hardware": "AMD Ryzen AI 9 365, XDNA 2; Windows Balanced; AC online at each measurement endpoint",
+    "comfyui": "0.38.0",
+    "python": "3.13.9",
+    "torch": "2.14.1+cpu",
+    "torch_threads": 10,
+    "loader": "LoadAnimaXDNACache",
+    "model": "Base v1.0",
+    "source_fingerprint": "083d6f88949dec38ec35579dfd16ae96f4d453074b4fdfb6c0ed965c9cd76757",
+    "profile": "int8-attn-l1k64-nq8pp",
+    "attention": "air_experimental, self4096, host/NPU overlap enabled",
+    "size": [1024, 1024],
+    "batch": 1,
+    "steps": 20,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "cfg": 2.0,
+    "denoise": 1.0,
+    "text_encoder": "qwen_3_06b_base.safetensors",
+    "vae": "qwen_image_vae.safetensors (BF16 channels-last stride fix)",
+    "positive": "a cheerful anime girl under cherry blossoms, detailed illustration, soft daylight",
+    "negative": "worst quality, low quality, blurry, jpeg artifacts",
+    "lazycache": {
+      "node": "LazyCache from ComfyUI comfy_extras/nodes_easycache.py, applied to a clone of the cache-backed MODEL",
+      "reuse_thresholds": [0.1, 0.2, 0.3],
+      "start_percent": 0.15,
+      "end_percent": 0.95,
+      "verbose": false,
+      "start_sigma": 0.944444,
+      "end_sigma": 0.136364,
+      "eligible_steps": [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    }
+  },
+  "warmup_excluded": {"seed": 0, "steps": 20, "lazycache_threshold": null, "chain_runs": 40, "sample_s": 250.687, "decode_s": 6.127},
+  "run_columns": ["seed", "lazycache_threshold", "chain_runs", "skipped_steps", "sample_s", "decode_s", "png_sha256"],
+  "runs_in_order": [
+    [700755787614899, null, 40, [], 227.273, 5.832, "0d0e57788131ee34b5d721f3cba5a8b1abb7952f4ab100df59bbbe1cfb23c4f1"],
+    [700755787614899, 0.1, 24, [6, 8, 10, 12, 14, 15, 17, 18], 136.45, 5.859, "a8d7dd5fc7018dd91900f51a13087dde899158c30bfbb33220e25d37e2c8bf79"],
+    [700755787614899, 0.2, 20, [6, 8, 9, 11, 12, 13, 15, 16, 17, 19], 113.6, 5.789, "88f2ec6dd5e6ee8377033295009fa1ed20f4891d2ffce89c00e99b5f7d3b2491"],
+    [700755787614899, 0.3, 18, [6, 7, 9, 10, 11, 13, 14, 15, 16, 18, 19], 102.215, 5.719, "8c703e9f1181abe01b59603bace60bce707d5a7444c37c1daf5c95dd4cccaf2d"],
+    [424242, 0.1, 24, [6, 8, 10, 12, 14, 16, 18, 19], 136.294, 5.81, "b251ed116b5d2d1c26e1181ff20bff4df333de0014887c0fb2294367837bdc08"],
+    [424242, 0.2, 20, [6, 8, 9, 11, 12, 14, 15, 16, 18, 19], 113.621, 5.737, "409a8b7fe811facc94193c0424bcbe81528ee5b96ff73110fcea7782da26846b"],
+    [424242, 0.3, 18, [6, 7, 9, 10, 11, 13, 14, 15, 17, 18, 19], 102.049, 5.824, "d4a2edf98bfeca85a1f1eb3061fb16ac828eeccbf40b59d4a935379473b761dc"],
+    [424242, null, 40, [], 227.549, 5.824, "2a2c18b6d5290f41fb5259f1b22218ce2494aff9ff0e3b6c385d6f8d4f72fd9a"],
+    [20261201, 0.2, 20, [6, 8, 9, 11, 12, 13, 15, 16, 17, 19], 113.553, 5.768, "ed039088b1039c09605f73cdedf347b4e80dd28af95c75a573d16e140ab5683b"],
+    [20261201, 0.3, 18, [6, 7, 9, 10, 11, 13, 14, 15, 16, 18, 19], 101.91, 5.82, "6326e3c454703a9fa74220c5dc79ce29d7bc37f945ab5fdac4a0d8fef97d5379"],
+    [20261201, null, 40, [], 227.235, 5.776, "8f3c2cfc1ebad0f1bd9ae097ad24558259a5b60c8824ad86c49ea26d24c36719"],
+    [20261201, 0.1, 22, [6, 8, 10, 12, 13, 15, 16, 18, 19], 125.091, 6.231, "4fdded02d4dc45f077a6e811eacfc509e64be6ff9822e8a51db81202d53f5ff0"]
+  ],
+  "controls_match_step_sweep_20_step_png_sha256": true,
+  "quality": {
+    "user_visual_assessment": "pending",
+    "rgb_metric": "decoded 8-bit RGB versus the same-seed control without LazyCache; MAE in /255; PSNR with peak 255",
+    "pair_columns": ["seed", "rgb_mae", "psnr_db"],
+    "vs_control": {
+      "0.1": [
+        [700755787614899, 13.721, 21.91],
+        [424242, 16.603, 20.44],
+        [20261201, 18.906, 19.36]
+      ],
+      "0.2": [
+        [700755787614899, 17.876, 19.9],
+        [424242, 21.433, 18.36],
+        [20261201, 20.102, 18.68]
+      ],
+      "0.3": [
+        [700755787614899, 21.667, 18.35],
+        [424242, 25.701, 16.92],
+        [20261201, 23.442, 17.56]
+      ]
+    },
+    "defaults_changed": false
+  }
+}

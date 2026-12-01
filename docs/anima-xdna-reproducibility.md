@@ -4229,6 +4229,66 @@ By pixels, 30 vs 20 is the largest difference, but 24 vs 20 is about as
 large as 30 vs 24: pixel differences do not single out the pair the viewer
 found identical. They are recorded only as a scale for later comparisons.
 
+## Base v1.0 at 1024x1024: LazyCache at 20 Euler steps (2026-12-01)
+
+Applying ComfyUI's LazyCache node to the 20-step workload of the
+[step-count sweep](#base-v10-at-1024x1024-30-24-and-20-euler-steps-2026-12-01)
+cut median warm **sampling** time by 40.0%, 50.0% and 55.1% at reuse
+thresholds 0.1, 0.2 and 0.3 versus the 20-step control without LazyCache.
+A skipped step reuses the output change (denoised minus input) of the last
+evaluated step instead of running the model for either CFG branch, so time
+fell in proportion to the evaluated steps: 11.32–11.38 s per evaluated step
+in every run. Quality is pending. No runtime or workflow defaults changed.
+
+| LazyCache reuse threshold | Skipped of 20 steps, per seed | XDNA chain evaluations per image | Median sampler (s) | Median VAE decode (s) |
+|---|---:|---:|---:|---:|
+| none (control) | 0, 0, 0 | 40 | 227.27 | 5.82 |
+| 0.1 | 8, 8, 9 | 24, 24, 22 | 136.29 | 5.86 |
+| 0.2 | 10, 10, 10 | 20 | 113.60 | 5.77 |
+| 0.3 | 11, 11, 11 | 18 | 102.05 | 5.82 |
+
+Keep everything from the step-count sweep at 20 steps (model, profile, AIR
+attention with overlap, prompts, latent, Euler/simple, CFG 2, denoise 1 and
+seeds; see the [evidence JSON](evidence/base-1024-lazycache-sweep.json))
+with two differences. Each LazyCache run applies the stock node from
+`comfy_extras/nodes_easycache.py` of ComfyUI 0.38.0 to a clone of the
+cache-backed MODEL with `start_percent` 0.15, `end_percent` 0.95 and
+`verbose` off; controls sample a plain clone. The separate warm-up is a full
+20-step control. Seeds and thresholds ran in the order recorded in the JSON.
+
+LazyCache acts only on steps whose sigma is at most its start sigma
+(0.944444) and above its end sigma (0.136364). With the shift-3 flow sigmas
+of the simple scheduler these are steps 5–19: in float32, step 4's sigma is
+one unit in the last place above the start sigma and step 20's equals the
+end sigma. Step 5 is always evaluated to relate output change to input
+change, so steps 6–19 are the candidates. For each candidate LazyCache adds
+an estimate of the relative output change since the last evaluated step to
+a running sum, skips the step while the sum stays below the threshold, and
+resets the sum when it evaluates a step; higher thresholds therefore skip
+more. Two extra predict-noise wrappers, registered outside and inside
+LazyCache's, recorded which steps reached the model. In every run the
+skipped steps lay in the window, each saved two `chain_runs` (both CFG
+branches), and LazyCache's log reported the same count.
+
+The three controls produced PNGs bit-identical to the 20-step images of the
+step-count sweep and sampled 0.5–0.7% faster than there (227.24–227.55 s
+versus 228.45–228.91 s). Medians use three seeds, one image per seed and
+setting. Sampling excludes model loading, text encoding, VAE decode and PNG
+saving. The twelve original PNGs are kept outside Git.
+
+**Quality.** Pending the user's visual comparison. Decoded 8-bit RGB
+differences from the same-seed control, as ranges over the three seeds:
+
+| LazyCache reuse threshold | RGB MAE vs control (/255) | PSNR vs control (dB) |
+|---|---:|---:|
+| 0.1 | 13.72–18.91 | 19.36–21.91 |
+| 0.2 | 17.88–21.43 | 18.36–19.90 |
+| 0.3 | 21.67–25.70 | 16.92–18.35 |
+
+Every LazyCache image departs further from its 20-step control than the
+20-step images departed from 30 steps (MAE 6.94–9.14 in the step-count
+sweep). This measures departure from the control, not quality.
+
 ## Public verification ladder
 
 Set placeholders only in the current shell; do not commit paths or captures.
