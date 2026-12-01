@@ -4296,6 +4296,74 @@ accepted images were within MAE 9.14 of their reference and the rejected
 ones at least 13.72 away; with one viewer and one prompt, this is a scale,
 not a threshold.
 
+## Base v1.0 at 1024x1024: CFG 1 late in 20 Euler steps (2026-12-01)
+
+Running the last 6, 10 or 14 of the 20 steps of the
+[step-count sweep](#base-v10-at-1024x1024-30-24-and-20-euler-steps-2026-12-01)
+at CFG 1 instead of 2 cut median warm **sampling** time by 14.9%, 24.8% and
+34.8% versus the 20-step CFG 2 control. At CFG 1 ComfyUI evaluates only the
+positive prompt, so such a step runs one XDNA chain instead of two, and time
+followed the chain count: 5.71–5.76 s per chain evaluation in eleven of the
+twelve runs. In those steps the negative prompt has no effect and guidance
+toward the prompt is weaker. The user's visual verdict is pending. No runtime
+or workflow defaults changed.
+
+| Steps at CFG 1 | XDNA chain evaluations per image | Median sampler (s) | Median VAE decode (s) |
+|---|---:|---:|---:|
+| none (control) | 40 | 228.63 | 5.79 |
+| last 6 (15–20) | 34 | 194.53 | 5.69 |
+| last 10 (11–20) | 30 | 171.82 | 5.88 |
+| last 14 (7–20) | 26 | 149.09 | 5.85 |
+
+Keep everything from the step-count sweep at 20 steps (model, profile, AIR
+attention with overlap, prompts, latent, Euler/simple, CFG 2, denoise 1 and
+seeds; see the [evidence JSON](evidence/base-1024-cfg-override-sweep.json))
+with two differences. Each CFG 1 run applies the stock CFG Override node from
+`comfy_extras/nodes_custom_sampler.py` of ComfyUI 0.38.0 to a clone of the
+cache-backed MODEL with `cfg` 1.0, `end_percent` 1.0 and `start_percent`
+0.675, 0.475 or 0.275; controls sample a plain clone. The separate warm-up is
+a full 20-step control. Seeds and settings ran in the order recorded in the
+JSON.
+
+CFG Override replaces the sampler's CFG for each model call whose sigma lies
+between the sigmas of `end_percent` and `start_percent`; `end_percent` 1.0
+maps to sigma 0, so every step from the start onward is included. With the
+shift-3 flow sigmas of the simple scheduler, step k has the sigma of percent
+0.05(k−1). Each `start_percent` lies halfway between two steps, so float
+rounding cannot move a boundary step: 0.675 bounds sigma at 0.590909 and
+selects steps 15–20, 0.475 (0.768293) steps 11–20 and 0.275 (0.887755)
+steps 7–20. With CFG exactly 1 and `disable_cfg1_optimization` unset,
+ComfyUI's `sampling_function` drops the unconditional (negative-prompt)
+branch, so the model runs one latent instead of the two-way CFG batch. Two
+extra predict-noise wrappers, registered outside and inside CFG Override's,
+recorded each step's sigma, the CFG the guider used and the `chain_runs` it
+added: in every run the CFG 1 steps were exactly the intended ones and added
+one `chain_runs` each, every other step two.
+
+The three controls produced PNGs bit-identical to the 20-step images of the
+step-count sweep and to the LazyCache controls. The first measured run, seed
+700755787614899's control, took 221.04 s (5.53 s per chain evaluation):
+3.3–3.5% faster than the other two controls here and 2.7–3.4% faster than the
+six earlier 20-step controls (227.24–228.91 s); the cause was not identified.
+Its same-seed reductions are therefore smaller (12.2%, 22.3% and 32.7%) than
+for the other two seeds (14.6–15.0%, 24.5–25.0% and 34.8%). Medians use three
+seeds, one image per seed and setting. Sampling excludes model loading, text
+encoding, VAE decode and PNG saving. The twelve original PNGs are kept
+outside Git.
+
+**Quality.** Pending: the user compares the PNGs visually. Decoded 8-bit RGB
+differences from the same-seed control, as ranges over the three seeds:
+
+| Steps at CFG 1 | RGB MAE vs control (/255) | PSNR vs control (dB) |
+|---|---:|---:|
+| last 6 | 1.49–2.25 | 34.28–39.06 |
+| last 10 | 2.55–3.29 | 31.76–34.62 |
+| last 14 | 4.64–6.36 | 27.26–28.83 |
+
+All three stay closer to their control than the accepted 20-step images were
+to 30 steps (MAE 6.94–9.14) and far from the rejected LazyCache images (MAE
+13.72 and above). This measures departure from the control, not quality.
+
 ## Public verification ladder
 
 Set placeholders only in the current shell; do not commit paths or captures.

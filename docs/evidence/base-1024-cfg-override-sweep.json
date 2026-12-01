@@ -1,0 +1,82 @@
+{
+  "experiment": "CFG 1 late in 20 Euler steps: apply ComfyUI's CFG Override node with cfg 1.0 from start_percent 0.675, 0.475 or 0.275 to the end, so the last 6, 10 or 14 steps run at cfg 1 without the unconditional pass; compare each seed against its 20-step cfg 2 control",
+  "date": "2026-12-01",
+  "repository_base": "5e45bd3e74cdce5f9908f51c7820780546e88c2e",
+  "harness_sha256": "380c4cc30cda9872b1e1c69809c83b270197f0612e19588da067fd2da8c8fde6",
+  "config": {
+    "hardware": "AMD Ryzen AI 9 365, XDNA 2; Windows Balanced; AC online at each measurement endpoint",
+    "comfyui": "0.38.0",
+    "python": "3.13.9",
+    "torch": "2.14.1+cpu",
+    "torch_threads": 10,
+    "loader": "LoadAnimaXDNACache",
+    "model": "Base v1.0",
+    "source_fingerprint": "083d6f88949dec38ec35579dfd16ae96f4d453074b4fdfb6c0ed965c9cd76757",
+    "profile": "int8-attn-l1k64-nq8pp",
+    "attention": "air_experimental, self4096, host/NPU overlap enabled",
+    "size": [1024, 1024],
+    "batch": 1,
+    "steps": 20,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "cfg": 2.0,
+    "denoise": 1.0,
+    "text_encoder": "qwen_3_06b_base.safetensors",
+    "vae": "qwen_image_vae.safetensors (BF16 channels-last stride fix)",
+    "positive": "a cheerful anime girl under cherry blossoms, detailed illustration, soft daylight",
+    "negative": "worst quality, low quality, blurry, jpeg artifacts",
+    "cfg_override": {
+      "node": "CFGOverride from ComfyUI comfy_extras/nodes_custom_sampler.py, applied to a clone of the cache-backed MODEL",
+      "cfg": 1.0,
+      "end_percent": 1.0,
+      "uncond_at_cfg_1": "skipped: ComfyUI sampling_function drops the unconditional pass when cfg is 1 and disable_cfg1_optimization is unset",
+      "window_columns": ["start_percent", "sigma_hi", "cfg1_steps"],
+      "windows": [
+        [0.675, 0.590909, [15, 16, 17, 18, 19, 20]],
+        [0.475, 0.768293, [11, 12, 13, 14, 15, 16, 17, 18, 19, 20]],
+        [0.275, 0.887755, [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]]
+      ]
+    }
+  },
+  "warmup_excluded": {"seed": 0, "steps": 20, "cfg1_final_steps": 0, "chain_runs": 40, "sample_s": 254.116, "decode_s": 5.678},
+  "run_columns": ["seed", "cfg1_final_steps", "chain_runs", "sample_s", "decode_s", "png_sha256"],
+  "runs_in_order": [
+    [700755787614899, 0, 40, 221.04, 5.82, "0d0e57788131ee34b5d721f3cba5a8b1abb7952f4ab100df59bbbe1cfb23c4f1"],
+    [700755787614899, 6, 34, 194.056, 5.686, "1411174b97541ff4ad06edd1be3eb7063f42553e94dc370989018b621833223d"],
+    [700755787614899, 10, 30, 171.824, 5.883, "4a6a2498e76839f430d0f62b60c92f74a86775c404e35c622ade47a9b981bffe"],
+    [700755787614899, 14, 26, 148.692, 5.846, "792cd1e2ce0b52488dd8b1423b9697acb8b696b50e3cb0f5dcbb129e457943ca"],
+    [424242, 6, 34, 194.525, 5.729, "ce23a2ed26459405bdba34b809cd853e94bcc72850f9b598ebb40a4cbbda3813"],
+    [424242, 10, 30, 171.768, 7.064, "d69656d32cf0feaa88e79052bad8320ea5c005e978214883dc3b90eb86e112f0"],
+    [424242, 14, 26, 149.175, 7.118, "e561f78a8f1f44520e38ba72b5dc43ec97e11918c2784937034caca5806ced0b"],
+    [424242, 0, 40, 228.951, 5.771, "2a2c18b6d5290f41fb5259f1b22218ce2494aff9ff0e3b6c385d6f8d4f72fd9a"],
+    [20261201, 10, 30, 172.682, 5.687, "d9d309677293966861cc5379be75a003a6567c5ecb33572c6d392d2fb0bc6366"],
+    [20261201, 14, 26, 149.089, 5.79, "564b87b995a0521dadb0e189c3c6a20f8f823c2e2f5a45d864868f4f967703da"],
+    [20261201, 0, 40, 228.626, 5.788, "8f3c2cfc1ebad0f1bd9ae097ad24558259a5b60c8824ad86c49ea26d24c36719"],
+    [20261201, 6, 34, 195.266, 5.69, "a12031db0266b72485ec0448c4230fb5efc594bb12fe2b8abe94f2344ed70d31"]
+  ],
+  "controls_match_step_sweep_20_step_png_sha256": true,
+  "controls_match_lazycache_controls_png_sha256": true,
+  "quality": {
+    "user_visual_assessment": "pending",
+    "rgb_metric": "decoded 8-bit RGB versus the same-seed 20-step cfg 2 control; MAE in /255; PSNR with peak 255",
+    "pair_columns": ["seed", "rgb_mae", "psnr_db"],
+    "vs_control": {
+      "last_6": [
+        [700755787614899, 1.488, 39.06],
+        [424242, 2.11, 35.69],
+        [20261201, 2.254, 34.28]
+      ],
+      "last_10": [
+        [700755787614899, 2.549, 34.62],
+        [424242, 3.285, 32.01],
+        [20261201, 3.111, 31.76]
+      ],
+      "last_14": [
+        [700755787614899, 6.363, 27.26],
+        [424242, 5.352, 27.63],
+        [20261201, 4.639, 28.83]
+      ]
+    },
+    "defaults_changed": false
+  }
+}
