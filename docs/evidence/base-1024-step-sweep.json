@@ -1,0 +1,42 @@
+{
+  "experiment": "A3: change only the number of Euler steps; compare each seed against its 30-step control",
+  "date": "2026-12-01",
+  "repository_base": "f20eb6c08e3f2ba76f7b440b30911ea0b3023444",
+  "harness_sha256": "39aefbf345ef613ddd70c17229cefbe293bd40da56db8c20100e68087134fbc3",
+  "config": {
+    "hardware": "AMD Ryzen AI 9 365, XDNA 2; Windows Balanced; AC online at each measurement endpoint",
+    "comfyui": "0.38.0",
+    "python": "3.13.9",
+    "torch": "2.14.1+cpu",
+    "torch_threads": 10,
+    "loader": "LoadAnimaXDNACache",
+    "model": "Base v1.0",
+    "source_fingerprint": "083d6f88949dec38ec35579dfd16ae96f4d453074b4fdfb6c0ed965c9cd76757",
+    "profile": "int8-attn-l1k64-nq8pp",
+    "attention": "air_experimental, self4096, host/NPU overlap enabled",
+    "size": [1024, 1024],
+    "batch": 1,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "cfg": 2.0,
+    "denoise": 1.0,
+    "text_encoder": "qwen_3_06b_base.safetensors",
+    "vae": "qwen_image_vae.safetensors (BF16 channels-last stride fix)",
+    "positive": "a cheerful anime girl under cherry blossoms, detailed illustration, soft daylight",
+    "negative": "worst quality, low quality, blurry, jpeg artifacts"
+  },
+  "warmup_excluded": {"seed": 0, "steps": 5, "chain_runs": 10, "sample_s": 100.861, "decode_s": 8.873},
+  "run_columns": ["seed", "steps", "chain_runs", "sample_s", "decode_s", "png_sha256"],
+  "runs_in_order": [
+    [700755787614899, 30, 60, 320.478, 6.403, "dc61158fe5c75210cb791fdb4c5275e79bb144c0353528b24413bc0d3a3bd6dc"],
+    [700755787614899, 24, 48, 273.902, 6.298, "acba44aef62ae83b2fb84a597efcac6446fd007dab0b585ad6b563f630dfa00d"],
+    [700755787614899, 20, 40, 228.845, 5.986, "0d0e57788131ee34b5d721f3cba5a8b1abb7952f4ab100df59bbbe1cfb23c4f1"],
+    [424242, 24, 48, 273.100, 6.204, "41431cad8d03dc741387a09e8ea1a45d4dba4366cd3c3f4166a2c4d5840d302e"],
+    [424242, 20, 40, 228.913, 6.114, "2a2c18b6d5290f41fb5259f1b22218ce2494aff9ff0e3b6c385d6f8d4f72fd9a"],
+    [424242, 30, 60, 341.410, 5.703, "40195acb45e32f78b0c5730459dc6324c9da46dbf5c50e17c0e29f8a7473c03d"],
+    [20261201, 20, 40, 228.446, 5.948, "8f3c2cfc1ebad0f1bd9ae097ad24558259a5b60c8824ad86c49ea26d24c36719"],
+    [20261201, 30, 60, 342.369, 5.769, "9f189472ba606ffa33410e69b804dedb930185605133ca2165514f2a7ae1aa6b"],
+    [20261201, 24, 48, 272.468, 5.723, "25d1260f42489c07105487a6428bc36a5111fe5a003da6c715ab5b8df040850f"]
+  ],
+  "quality": "Pending user visual assessment of the nine original PNGs. No default changes."
+}

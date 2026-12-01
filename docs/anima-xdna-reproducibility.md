@@ -4185,6 +4185,36 @@ The driver, its results and the images are not committed.
 - **Cost of padding.** The tail tile spends a full tile of Linear and query
   work on 256 real rows. Dedicated 256-row kernels were not attempted.
 
+## Base v1.0 at 1024x1024: 30, 24 and 20 Euler steps (2026-12-01)
+
+Reducing only the step count cut median warm **sampling** time by 20.0%
+at 24 steps and 33.0% at 20 steps versus the 30-step control. This is
+the cache-backed Base model at CFG 2 on XDNA 2, not the four-step Turbo
+workload. No runtime or workflow defaults changed.
+
+| Euler steps | XDNA chain evaluations per image | Median sampler (s) | Median VAE decode (s) |
+|---:|---:|---:|---:|
+| 30 | 60 | 341.41 | 5.77 |
+| 24 | 48 | 273.10 | 6.20 |
+| 20 | 40 | 228.84 | 5.99 |
+
+Use `LoadAnimaXDNACache` with the Base v1.0 checkpoint, `int8-attn-l1k64-nq8pp`,
+4096-key AIR self-attention and host/NPU overlap. Keep the two prompts in the
+[evidence JSON](evidence/base-1024-step-sweep.json), Qwen encoder/VAE,
+1024x1024 latent (batch 1), Euler/simple, CFG 2 and denoise 1 fixed. Do not
+apply CFG Override or sampler caching. In one standalone ComfyUI node process,
+run and decode a separate five-step warm-up first: the initial four wrapper
+forwards check INT8 boundaries without overlap. Then run all three step counts
+per seed in the order recorded in the JSON. Each measured sample had positive
+`attn1.air_hidden_host_ms` and two `chain_runs` per step.
+
+Medians use three seeds, one image per seed and setting. Sampling excludes
+model loading, text encoding, VAE decode and PNG saving. Every same-seed
+comparison was faster at fewer steps, but the 30-step controls ranged from
+320.48 to 342.37 s. These are measurements on one machine and prompt, not
+a quality verdict. All nine original PNGs were retained outside Git for
+user review; no shorter schedule has been accepted as a default.
+
 ## Public verification ladder
 
 Set placeholders only in the current shell; do not commit paths or captures.
