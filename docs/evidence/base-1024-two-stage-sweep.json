@@ -1,0 +1,107 @@
+{
+  "experiment": "First steps at 512x512 on the recommended 20-step setting: sample steps 1..k (k 4, 6 or 10) at 512x512, upscale the x0 estimate to 1024x1024, re-noise it with the same seed at step k+1's sigma and finish at 1024x1024; compare against the same-seed 1024x1024 image",
+  "date": "2026-12-01",
+  "repository_base": "63b193538178cd48b782c3f579dd69de76a209a4",
+  "harness_sha256": "1077f056ecd6bec6e3f25503d37f6bcbd0010fe7f42172849a6d4fcd884252da",
+  "config": {
+    "hardware": "AMD Ryzen AI 9 365, XDNA 2; Windows Balanced; AC online at each measurement endpoint",
+    "comfyui": "0.38.0",
+    "python": "3.13.9",
+    "torch": "2.14.1+cpu",
+    "torch_threads": 10,
+    "loader": "LoadAnimaXDNACache",
+    "model": "Base v1.0",
+    "source_fingerprint": "083d6f88949dec38ec35579dfd16ae96f4d453074b4fdfb6c0ed965c9cd76757",
+    "profile": "int8-attn-l1k64-nq8pp",
+    "attention": "air_experimental: the 512x512 and 1024x1024 AIR attention runners open together in one process, host/NPU overlap enabled",
+    "size": [1024, 1024],
+    "low_size": [512, 512],
+    "batch": 1,
+    "steps": 20,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "cfg": 2.0,
+    "denoise": 1.0,
+    "text_encoder": "qwen_3_06b_base.safetensors",
+    "vae": "qwen_image_vae.safetensors (BF16 channels-last stride fix)",
+    "positive": "a cheerful anime girl under cherry blossoms, detailed illustration, soft daylight",
+    "negative": "worst quality, low quality, blurry, jpeg artifacts",
+    "cfg_override": {
+      "node": "CFGOverride from ComfyUI comfy_extras/nodes_custom_sampler.py, applied to a clone of the cache-backed MODEL",
+      "cfg": 1.0,
+      "start_percent": 0.275,
+      "end_percent": 1.0,
+      "sigma_hi": 0.887755,
+      "cfg1_steps": [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+      "uncond_at_cfg_1": "skipped: ComfyUI sampling_function drops the unconditional pass when cfg is 1 and disable_cfg1_optimization is unset",
+      "applies_to": "every run and both stages: the README's recommended 20-step setting"
+    },
+    "two_stage": {
+      "stage1": "KSamplerAdvanced on an empty 512x512 latent: add_noise enable, noise_seed = seed, start_at_step 0, end_at_step k, return_with_leftover_noise disable; ComfyUI sets the last sigma to 0, so step k's Euler update returns the x0 estimate",
+      "upscale": "LatentUpscale bilinear to 1024x1024, crop disabled",
+      "stage2": "KSamplerAdvanced: add_noise enable, same noise_seed, start_at_step k, end_at_step 10000, return_with_leftover_noise disable; ComfyUI adds the seed's 1024x1024 noise at step k+1's sigma as sigma * noise + (1 - sigma) * latent",
+      "model_calls": "steps 1..k at 512x512 and k+1..20 at 1024x1024; the 20-step sigma schedule is unchanged",
+      "control": "k 0: one KSampler call at 1024x1024 with the same model, so no stage times",
+      "split_columns": ["k", "renoise_sigma"],
+      "splits": [
+        [4, 0.923077],
+        [6, 0.875],
+        [10, 0.75]
+      ]
+    }
+  },
+  "warmup_excluded": {"seed": 0, "k": 6, "chain_runs_512_1024": [12, 14], "sample_s": 107.788, "stage1_s": 33.527, "stage2_s": 74.255, "decode_s": 5.682},
+  "planned_order_columns": ["seed", "k_order"],
+  "planned_order": [
+    [700755787614899, [0, 4, 6, 10]],
+    [424242, [4, 6, 10, 0]],
+    [20261201, [6, 10, 0, 4]]
+  ],
+  "stopped": "by the user during the seventh measured run (seed 424242, k 10), before its image existed; the last five planned runs did not start",
+  "run_columns": ["seed", "k", "chain_runs_512", "chain_runs_1024", "sample_s", "stage1_s", "stage2_s", "decode_s", "png_sha256"],
+  "runs_in_order": [
+    [700755787614899, 0, 0, 26, 142.218, null, null, 5.602, "792cd1e2ce0b52488dd8b1423b9697acb8b696b50e3cb0f5dcbb129e457943ca"],
+    [700755787614899, 4, 8, 18, 106.856, 11.593, 95.26, 5.697, "909755e69eada01a1d57654a3dd2a96a53b1e4b05ae4c7b946c6686e486c12ab"],
+    [700755787614899, 6, 12, 14, 98.678, 18.543, 80.133, 5.868, "c4a172dbb5ac1a95ed905a7b78dc0c8569e99c074fe29d6bcdfcd6305463bc20"],
+    [700755787614899, 10, 16, 10, 82.582, 25.005, 57.573, 5.806, "9d57fd7abdd6273f5f54c2651e72503ffc0fb8eccd4431ee83e12a5acf238cee"],
+    [424242, 4, 8, 18, 116.015, 12.515, 103.497, 6.134, "4ee57fd092f620684844583992a8c83035f5136284dbd751049686e75f5a5c69"],
+    [424242, 6, 12, 14, 99.644, 18.799, 80.843, 5.785, "605642d04b934d179d3997513270d9097620f4585c8fad1080ea23b5118eeee3"]
+  ],
+  "control_matches_cfg_override_sweep_last_14_png_sha256": true,
+  "timing": {
+    "same_seed_reduction_vs_control_pct": {"seed": 700755787614899, "4": 24.865, "6": 30.615, "10": 41.933},
+    "recommended_setting_median_sample_s": 149.089,
+    "reduction_columns": ["seed", "k", "pct"],
+    "reduction_vs_recommended_setting_median": [
+      [700755787614899, 4, 28.327],
+      [700755787614899, 6, 33.813],
+      [700755787614899, 10, 44.609],
+      [424242, 4, 22.184],
+      [424242, 6, 33.165]
+    ],
+    "chain_cost_columns": ["seed", "k", "s_per_chain_run_512", "s_per_chain_run_1024"],
+    "seconds_per_chain_run": [
+      [700755787614899, 0, null, 5.47],
+      [700755787614899, 4, 1.449, 5.292],
+      [700755787614899, 6, 1.545, 5.724],
+      [700755787614899, 10, 1.563, 5.757],
+      [424242, 4, 1.564, 5.75],
+      [424242, 6, 1.567, 5.774]
+    ]
+  },
+  "quality": {
+    "user_visual_assessment": "Rejected all three splits after reviewing the images finished before the stop: the differences are extreme and every split shows a marked loss of quality.",
+    "scope": "one viewer, the images finished before the stop (two seeds), one prompt",
+    "accepted_splits": [],
+    "rgb_metric": "decoded 8-bit RGB versus the same-seed image of the recommended setting from the CFG Override sweep (bit-identical to this sweep's control for seed 700755787614899); MAE in /255; PSNR with peak 255. Stage 1 starts from the seed's 512x512 noise, so the composition can differ by design: this measures departure from the reference, not quality",
+    "pair_columns": ["seed", "k", "rgb_mae", "psnr_db"],
+    "vs_reference": [
+      [700755787614899, 4, 14.543, 22.56],
+      [700755787614899, 6, 22.541, 18.87],
+      [700755787614899, 10, 31.867, 15.73],
+      [424242, 4, 22.223, 18.31],
+      [424242, 6, 28.783, 16.09]
+    ],
+    "defaults_changed": false
+  }
+}

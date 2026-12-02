@@ -4371,6 +4371,79 @@ to 30 steps (MAE 6.94–9.14) and far from the rejected LazyCache images (MAE
 change the viewer noticed is in seed 20261201, whose last-14 image has the
 lowest MAE of the three seeds (4.64).
 
+## Base v1.0 at 1024x1024: first steps at 512x512 (2026-12-01)
+
+Running the first 4, 6 or 10 of the 20 steps of the recommended setting at
+512x512 and the rest at 1024x1024 cut warm **sampling** time by 24.9%, 30.6%
+and 41.9% against the 1024x1024 control of seed 700755787614899: an XDNA
+chain evaluation took 1.45–1.57 s at 512x512 instead of 5.29–5.77 s at
+1024x1024. The user rejected all three splits: the differences are extreme
+and every split shows a marked loss of quality. This two-stage method is not
+adopted, and the sweep was stopped at the user's request after six of its
+twelve measured runs. No runtime or workflow defaults changed.
+
+| Seed | Steps at 512x512 | XDNA chain evaluations at 512 / 1024 | Sampler (s) | 512x512 stage (s) | 1024x1024 stage (s) |
+|---|---|---:|---:|---:|---:|
+| 700755787614899 | none (control) | 0 / 26 | 142.22 | – | – |
+| 700755787614899 | 1–4 | 8 / 18 | 106.86 | 11.59 | 95.26 |
+| 700755787614899 | 1–6 | 12 / 14 | 98.68 | 18.54 | 80.13 |
+| 700755787614899 | 1–10 | 16 / 10 | 82.58 | 25.01 | 57.57 |
+| 424242 | 1–4 | 8 / 18 | 116.02 | 12.51 | 103.50 |
+| 424242 | 1–6 | 12 / 14 | 99.64 | 18.80 | 80.84 |
+
+Every run, control included, used the recommended setting from the
+[CFG Override sweep](#base-v10-at-1024x1024-cfg-1-late-in-20-euler-steps-2026-12-01):
+its model, profile, AIR attention with overlap, prompts, Euler/simple, CFG 2
+and 20 steps, with CFG Override (`cfg` 1.0, `start_percent` 0.275,
+`end_percent` 1.0) so that steps 7–20 run at CFG 1; see the
+[evidence JSON](evidence/base-1024-two-stage-sweep.json). The control is one
+`KSampler` at 1024x1024. A two-stage run chains three stock ComfyUI 0.38.0
+nodes: `KSamplerAdvanced` on an empty 512x512 latent with `start_at_step` 0,
+`end_at_step` k and no leftover noise, which returns step k's x0 estimate
+because ComfyUI then sets the final sigma to 0; `LatentUpscale` (bilinear,
+crop disabled, under 1 ms) to 1024x1024; and a second `KSamplerAdvanced` with
+the same seed from `start_at_step` k to the end. ComfyUI re-noises the
+upscaled latent with the seed's 1024x1024 noise at step k+1's sigma
+(0.923077, 0.875 or 0.75 for k 4, 6 or 10). Every run therefore makes the 20
+model calls of one sigma schedule with 26 chain evaluations; only the latent
+size of steps 1..k changes. Predict-noise wrappers confirmed each step's
+sigma, effective CFG, latent width and chain evaluations in every run. The
+separate warm-up was a two-stage run with k 6, so the 512x512 and 1024x1024
+AIR runners were both open, in one process, before the first measured run.
+Seeds and splits ran in the planned order recorded in the JSON until the
+stop. No measured run logged an error or warning, and AIR host/NPU overlap
+was active in each.
+
+The control produced a PNG bit-identical to the same-seed last-14 image of
+the CFG Override sweep, in 142.22 s instead of 148.69 s there. As with the
+first measured run of that sweep, the first two runs here were faster: 5.47
+and 5.29 s per 1024x1024 chain evaluation against 5.72–5.77 s in the later
+runs; the cause was not identified. Against the recommended setting's
+149.09 s median from the CFG Override sweep, the five two-stage runs took
+22.2–28.3% (k 4), 33.2–33.8% (k 6) and 44.6% (k 10) less sampling time.
+Sampling excludes model loading, text encoding, VAE decode and PNG saving.
+The six PNGs are kept outside Git.
+
+**Quality.** The user reviewed the images finished before the stop and
+rejected all three splits: the differences are extreme and every split shows
+a marked loss of quality. This is one viewer, two seeds and one prompt.
+Stage 1 starts from the seed's 512x512 noise, so the composition can differ
+from the 1024x1024 image by design. Decoded 8-bit RGB differences from the
+same-seed image of the recommended setting, taken from the CFG Override sweep
+because this sweep stopped before seed 424242's control:
+
+| Seed | Steps at 512x512 | RGB MAE vs reference (/255) | PSNR vs reference (dB) |
+|---|---|---:|---:|
+| 700755787614899 | 1–4 | 14.54 | 22.56 |
+| 700755787614899 | 1–6 | 22.54 | 18.87 |
+| 700755787614899 | 1–10 | 31.87 | 15.73 |
+| 424242 | 1–4 | 22.22 | 18.31 |
+| 424242 | 1–6 | 28.78 | 16.09 |
+
+The departure grows with k and starts at the level of the rejected LazyCache
+images (MAE 13.72 and above), well beyond the settings accepted so far (MAE
+9.14 and below). This measures departure from the reference, not quality.
+
 ## Public verification ladder
 
 Set placeholders only in the current shell; do not commit paths or captures.
