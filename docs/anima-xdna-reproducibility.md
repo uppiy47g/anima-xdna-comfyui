@@ -4444,6 +4444,154 @@ The departure grows with k and starts at the level of the rejected LazyCache
 images (MAE 13.72 and above), well beyond the settings accepted so far (MAE
 9.14 and below). This measures departure from the reference, not quality.
 
+## AIR attention time breakdown: K/V DMA, softmax and matmul (2026-12-03)
+
+**Result.** One `self4096` dispatch (16 heads × 1024 queries × 4096 keys,
+11.95 ms) is limited by core compute, not by K/V DMA. In private rebuilds of
+the shipped kernel, streaming every K/V block without computing took 8.22 ms
+(69%), while computing every block on one reused K/V block per launch
+iteration took 12.04 ms, no less than the full kernel. Core compute
+(10.69 ms) splits into softmax 29%, the QK matmul 27%, the PV matmul 23%,
+output rescaling 11% and zeroing the score tile 7%; the two matmuls issue a
+MAC in only 29% and 34% of their cycles. Two upstream compile options,
+`QK_PRETRANSPOSE` and `FUSED_MERGE` with the zero-free QK matmul, cut a
+dispatch by 5.2–5.5% with bitwise-identical output on the test input. At the
+recommended setting that would save at most 1.8–1.9 s of 149 s sampling.
+Even infinitely fast core compute would save at most 31% of a dispatch,
+about 10.9 s (7.3%) per image, before the unchanged K/V DMA becomes the
+limit. Nothing was deployed; artifacts, runtime and defaults are unchanged.
+Evidence:
+[`evidence/air-attention-breakdown.json`](evidence/air-attention-breakdown.json).
+
+### Method
+
+A private harness kept outside Git (SHA-256 digests in the JSON) rebuilt
+`self4096` from the pinned upstream sources with the `nq8pp` settings of the
+repository generator; without options it reproduces the shipped kernel
+object (`490249c8…`) and ELF (`ba53bb0f…`). Each variant changes only the
+core loop or the compile defines:
+
+- `dma`: cores receive every K and V block and read one element of it; no
+  scores or outputs are computed.
+- `comp`: one K and one V block per launch iteration, reused by all 64 key
+  blocks; all per-block computation runs.
+- `cs_<phase>`: `comp` without one per-block call, so the output is
+  meaningless; `cs_all` drops every per-block call.
+- `pre` and `fused`: the full kernel with `QK_PRETRANSPOSE`, or with
+  `QK_PRETRANSPOSE`, `FUSED_MERGE` and `matmul_a_b_bf16_z`; `f_comp` and
+  `fcs_<phase>` are the `comp` and skip variants of `fused`.
+
+Each variant ran in its own process through Triton's `MultiLaunchRunner` on
+random BF16 inputs (seed 7): 5 warm-up and 31 timed dispatches on resident
+buffers, timing `xrt.run` creation, argument setting, start and `wait2`.
+Set A (13 variants) and set B (10 variants) each ran three rounds in rotated
+order; times are the mean of the three per-round medians. A dispatch runs
+2,048 blocks of 32 queries × 64 keys on each of its 16 cores.
+
+Builds that read the AIE core timer (`read_tm`) to time each phase did not
+finish (`ERT_CMD_STATE_TIMEOUT`), even when reading it only at the start and
+end of each tile. The same marks kept in a software counter ran (12.80 ms)
+and matched the reference outside the record cells, so phase times come
+from the subtractive builds instead.
+
+### Timing
+
+| Variant | Set A (ms) | Set B (ms) | Set A relative to `base` |
+|---|---:|---:|---:|
+| `base` (shipped kernel) | 11.945 | 11.958 | 100% |
+| `comp` (compute only) | 12.041 | 11.973 | 100.8% |
+| `dma` (K/V DMA only) | 8.216 | – | 68.8% |
+| `cs_all` (fixed floor) | 1.355 | 1.361 | 11.3% |
+| `pre` | 12.451 | – | 104.2% |
+| `fused` | 11.284 | 11.342 | 94.5% |
+
+`dma` streams the 128 MiB of K and V of a dispatch in 8.216 ms, about
+16.3 GB/s including the launch and the Q and output transfers.
+
+Removing one call from `comp` (set A) or `f_comp` (set B) gives the cost of
+each phase. Compute is `comp` minus `cs_all`: 10.686 ms, 97.8% of it covered
+by the phases; with the fused options 10.013 ms, 99.6% covered.
+
+| Phase | Upstream calls per block | ms per dispatch | Share of compute | Static cycles per block | Implied clock (MHz) | With fused options (ms) |
+|---|---|---:|---:|---:|---:|---:|
+| Zero score tile | `zero_fill_g_bf16` | 0.712 | 6.7% | 423 | 1217 | not called |
+| QK matmul | `matmul_a_b_bf16` | 2.891 | 27.1% | 1763 | 1249 | 3.455 incl. K transpose |
+| Softmax | `fused_softmax`, `exp_g_minus_u`, `sum_g` | 3.111 | 29.1% | 1797 | 1183 | 2.700 |
+| Rescale output | `mul_r_gp` | 1.143 | 10.7% | 572 | 1025 | 1.191 |
+| PV matmul | `matmul_g_b_bf16` | 2.504 | 23.4% | 1500 | 1227 | 2.494 |
+| Row-sum update | `accum_sp_r_s`, `vector_copy_32elems` | 0.065 | 0.6% | 27 | – | 0.136 |
+| Normalise (per tile) | `div_gp_sp` | 0.022 | 0.2% | – | – | not run |
+
+Static cycles count the VLIW bundles of the disassembled kernel object that
+one block executes, weighted by loop trip counts; without stalls each bundle
+takes one cycle. As a check, each matmul call executes 512 `vmac`, the
+262,144 MACs of its shape. The implied clock divides static cycles by the
+measured time per block. Stalls only add cycles, so the array clock is at
+least 1249 MHz; the nearest level of the amdxdna driver's NPU4 clock table
+is 1267 MHz. The DPM level was not read. Over all phases, 6,082 static
+cycles against 5.218 microseconds of measured compute per block imply
+1166 MHz.
+
+### Where the cycles go
+
+- **Matmuls.** The kernel is compiled with
+  `AIE_API_EMULATE_BFLOAT16_MMUL_WITH_BFP16`. Besides its 512 `vmac`, each
+  matmul call converts its BF16 operands with 512 `vconv.bfp16ebs8` and runs
+  256 `vmul` and 1024 (QK) or 512 (PV) `vshuffle`, so only 29% (QK) and 34%
+  (PV) of its static cycles issue a MAC. The conversion runs inside every
+  call, so the same Q tile is converted again for each of its 64 key blocks.
+- **Softmax.** `exp_g_minus_u` (629 cycles) runs eight iterations of a
+  76-bundle loop body that is not software-pipelined and has about 12 spill
+  stores per iteration. `sum_g` (865 cycles) reduces each of the 32 rows
+  horizontally and stores each sum as a 16-bit scalar. `fused_softmax`
+  itself takes 303 cycles.
+- **Zeroing.** `zero_vectorized` in the upstream `zero.cc` loops while
+  `c + r < c_end`, so the last full 32-element vector of the 2,048-element
+  score tile falls to its scalar tail: 32 16-bit stores, each followed by
+  six idle bundles, 224 of the call's 423 cycles. `neg_inf_vectorized` has
+  the same bound.
+- **Rescale.** `mul_r_gp` is 572 straight-line bundles, 218 of them without
+  an operation, and its measured time implies the lowest clock of all
+  phases (1025 MHz): it loses the most cycles to stalls or call overhead.
+
+### Fused options
+
+`QK_PRETRANSPOSE` alone made a dispatch 4.2% slower. With `FUSED_MERGE` and
+`matmul_a_b_bf16_z` added, the QK phase including the K transpose took
+3.455 ms (set B) against 3.603 ms for zeroing plus the QK matmul (set A),
+and softmax, now one `exp_sum_g` sweep for the exponentials and row sums,
+took 2.700 ms instead of 3.111 ms; the other phases changed by less than
+0.08 ms. The whole dispatch was 0.62–0.66 ms (5.2–5.5%) faster in both sets.
+The outputs of `pre` (3 processes) and `fused` (6) were bitwise identical
+to that of the shipped kernel. `QK_PRETRANSPOSE` transposes each K block in
+place in the core buffer, which is safe here only because DMA refills K
+before every block. Using the options would need new `self4096`, `self` and
+`cross` artifacts, which today share one kernel object, and the chain and
+ComfyUI validation of the
+[4096-key section](#air-attention-at-4096-keys-for-1024x1024-2026-11-16);
+`self` and `cross` were not measured.
+
+### Projection to the recommended setting
+
+At the
+[recommended setting](#base-v10-at-1024x1024-cfg-1-late-in-20-euler-steps-2026-12-01)
+(26 chain evaluations, 149.09 s median sampling), each chain evaluation runs
+112 `self4096` dispatches (about 1.34 s) and 28 cross-attention calls
+(0.32 s, from the [2026-11-17 probe](#where-air-time-went)): about 29% of
+its 5.71–5.76 s. Upper bounds per image, assuming that every millisecond
+saved on the NPU shortens sampling:
+
+| Change | ms per dispatch | s per image | Share of sampling |
+|---|---:|---:|---:|
+| Fused options, `self4096` only | 0.62–0.66 | 1.79–1.92 | 1.2–1.3% |
+| Infinitely fast core compute, data movement unchanged | 3.73 | 10.9 | 7.3% |
+
+**Limits.** One machine, synthetic random inputs and three rounds of 31
+dispatches per variant; no statistical claim. A subtractive delta is the
+cost of one call with the others in place. Real-model inputs, the `self`
+and `cross` artifacts and the DPM level were not measured; end-to-end
+figures are projections, not measurements.
+
 ## Public verification ladder
 
 Set placeholders only in the current shell; do not commit paths or captures.
