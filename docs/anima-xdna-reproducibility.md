@@ -4710,6 +4710,111 @@ Published asset hashes and results are recorded under
 [`evidence/comfy-desktop-768-alpha4.json`](evidence/comfy-desktop-768-alpha4.json).
 This follow-up checks distribution and installation, not image quality.
 
+## Packed INT4 weights on Strix: Turbo V1.1 at 512x512 (2026-12-04)
+
+This is an isolated experiment, not an installed ComfyUI profile. The native
+Turbo checkpoint is unchanged. The cache and all model-derived tensors and
+images remain local. See the [machine-readable evidence](evidence/turbo-w4a8-512.json).
+
+**What actually runs on the NPU.** The host transfers two signed INT4 weights
+per byte. On the tested Strix, `__AIE_ARCH__ == 21` selects the arch-21
+[AIE API specialization](https://github.com/Xilinx/aie_api/blob/main/include/aie_api/detail/aie2p/mmul_8_4.hpp).
+However, the installed Peano `aie2p_vmult.h` implementation of
+`mac_4x16_16x16_conf(v64int8, int, v256int4, ...)` unpacks the two halves and
+performs two `4x8x16` MACs. The core LLVM IR has two
+`llvm.aie2p.unpack.I1024.I8.I4` calls; the object disassembly contains
+`vldb.unpack` and `vmac`. We therefore describe this as **packed W4A8 with
+on-core unpack and INT32 accumulation**, not an unpack-free native INT4 MAC.
+Neither CPU matmul nor an existing W8 projection ELF supplies sampler outputs.
+On fixed random signed inputs, every INT32 output matched the CPU integer
+reference for all four required `(M,N,K)` shapes, including `K=8192`.
+
+**Cache and release.** In each of 28 blocks, the two MLP projections and the
+eight self/cross Q/K/V/output matrices use symmetric signed INT4. Each output
+channel has a float32 scale `max(absmax, 1e-12) / 7`; ties round to even,
+the range is `[-7,7]`, and the even output channel occupies the low nibble.
+The host layout groups 64 channels and 256 K values, then 16-channel and
+16-K microtiles. The existing per-token symmetric INT8 activation quantizer
+and BF16 block boundaries are unchanged; AdaLN and norms remain BF16.
+The disk cache key includes the checkpoint SHA-256, scheme and layout
+version. A fresh process verified all 28 block payload hashes and reused them
+without quantizing again.
+
+The 280 projection weights took 880,803,840 bytes (840 MiB) instead of
+3,523,215,360 BF16 bytes, plus 2,981,888 bytes of scales. The full block
+cache, including retained BF16 tensors and metadata, was 1,236,214,975
+bytes. The standalone builder did not instantiate the diffusion model. All
+560 source block tensor references were released before the cache was
+published. Process working set before build / lifetime peak / after build
+was 199 / 553 / 362 MiB. This measures the builder, not the sampler.
+
+**Matched images.** Three fresh processes generated one 512x512 image each:
+Turbo V1.1, the [cherry-blossom prompt pair](#cache-backed-model-loader-and-512x512-memory-2026-11-17),
+seed `700755787614899`, batch 1, four Euler/simple steps, CFG 1, denoise 1,
+no LoRA. Initial noise and model fingerprint were identical. Each run used
+the same Qwen 3 0.6B encoder and **FP32** Qwen Image VAE, no clfix. A used
+standard BF16 projections and baseline attention; B and C both used BF16 AIR
+attention, host AdaLN and the existing fused activation boundaries. C issued
+1,120 W4 projection calls; on the first use of each of its 280 weights, 3 rows
+by 6 columns were additionally checked against CPU integer dots.
+
+| Candidate vs reference | Final latent NRMSE | Decoded RGB MAE (of 255) | PSNR (dB) |
+|---|---:|---:|---:|
+| B: W8A8 vs A: standard BF16 | 35.06% | 19.69 | 17.32 |
+| C: W4A8 vs B: W8A8 | **62.45%** | **42.16** | **13.22** |
+| C: W4A8 vs A: standard BF16 | 61.96% | 41.78 | 13.33 |
+
+The W4 image still depicts a girl beneath blossoms, but the dark, clean hair
+and line work in A/B became pale and mottled in C; eye colour, expression
+and background detail also changed. This is not a subtle pixel shift. B vs C
+isolates the numerical change to the projection weights; A vs C includes the
+attention-backend change. A single seed is not a general quality verdict.
+
+| Run | First four-step sampler (s) | VAE decode (s) | Process peak working set through sampling (GiB) |
+|---|---:|---:|---:|
+| A: standard BF16 | 31.69 | 2.88 | 10.65 |
+| B: W8A8 | 16.67 | 2.88 | 8.80 |
+| C: W4A8 | 73.75 | 2.83 | 3.03 |
+
+These are first runs, **not** warm speed benchmarks. C used a single-core
+experimental projection schedule, separate Q/K/V dispatches, shared I/O
+buffers and no mapped BF16 projection cache; B used the tuned INT8 schedule.
+The speed and process-memory differences cannot be attributed to bit width
+alone. Working set is not a measurement of total system or NPU memory. INT32
+accumulators do not enter the VAE: C applied the activation and weight scales
+at the same block boundaries as B. No BF16 accumulation variant was tested.
+
+**Reproduction.** The session artifact `w4a8-experiment.zip` contains source
+only (hash in the evidence). Extract to a writable ASCII experiment directory.
+Use the pinned Windows XDNA Python/SDK and existing INT8/AIR runtime bundle;
+put this revision's `comfyui_xdna_nodes` and `anima_xdna_poc` on `PYTHONPATH`
+with the matching four fused host DLLs alongside their Python wrappers. Set
+`W4_COMFY`, `W4_MODEL`, `W4_ENCODER` and `W4_VAE` to the local ComfyUI root,
+native Turbo checkpoint, Qwen encoder and Qwen VAE. From the experiment
+directory, using that Python:
+
+```powershell
+foreach ($shape in '64 128 512','512 2048 1024','1024 2048 2048','1024 8192 2048','1024 2048 8192') {
+    $dims = $shape.Split(' ')
+    python w4_hw.py build @dims
+    if ($LASTEXITCODE) { throw "GEMM check failed: $shape" }
+}
+$cache = Join-Path $env:USERPROFILE '.cache\anima-xdna\experimental-w4'
+python w4_cache.py $env:W4_MODEL $cache
+if ($LASTEXITCODE) { throw 'Cache creation failed' }
+python w4_cache.py $env:W4_MODEL $cache
+if ($LASTEXITCODE) { throw 'Cache verification failed' }
+foreach ($mode in 'bf16','w8','w4') {
+    python sample.py $mode
+    if ($LASTEXITCODE) { throw "Generation failed: $mode" }
+}
+python compare.py
+```
+
+Inspect `comparison.png` at full size; `differences-x4.png` shows absolute
+channel differences multiplied by four and clipped for display. Metrics are
+computed on the **unamplified** decoded RGB and original sampler latents.
+
 ## Public verification ladder
 
 Set placeholders only in the current shell; do not commit paths or captures.

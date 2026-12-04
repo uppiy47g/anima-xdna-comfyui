@@ -1,0 +1,88 @@
+{
+  "date": "2026-12-04",
+  "scope": "Isolated single-seed hardware experiment, not a deployed profile or a warm benchmark",
+  "environment": {
+    "device": "NPU Strix, Ryzen AI 9 365",
+    "repository_commit": "e5e6365c10ea622b9ba9bf4bf21eeb24fb86a1f1",
+    "comfyui_commit": "170594057a22673349ddf0a3d88624b7fa5865bb",
+    "torch": "2.14.1+cpu",
+    "xrt_sdk": "2.21.75",
+    "llvm_aie": "22.0.0.2026090201+a36c62b9",
+    "mlir_aie_no_rtti": "1.4.3.dev55+g10767b5",
+    "mlir_air": "0.0.1.2026092206+ff5d95c.no.rtti",
+    "triton_xdna": "3.6.0.2026093004+75679dc",
+    "torch_intra_inter_threads": [10, 1]
+  },
+  "conditions": {
+    "model": "Anima Turbo V1.1",
+    "checkpoint_sha256": "fba11953276b57edf59d1dc4f1857ac05aa079c56f982b4d7c20298d57d3f7eb",
+    "source_block_fingerprint": "066b4281037504b1b7200ecd65b4182fc765ed882ecd5ca650db7308246a8dee",
+    "seed": 700755787614899,
+    "initial_noise_sha256": "07a0d5cfce4426ca50681b36a27875338e0c15232548d16a928ee719b80c75a8",
+    "positive": "a cheerful anime girl under cherry blossoms, detailed illustration, soft daylight",
+    "negative": "worst quality, low quality, blurry, jpeg artifacts",
+    "width": 512, "height": 512, "steps": 4, "cfg": 1, "denoise": 1, "batch": 1,
+    "sampler": "euler", "scheduler": "simple", "lora": false,
+    "encoder": "qwen_3_06b_base.safetensors",
+    "vae": "qwen_image_vae.safetensors, FP32 CPU, no clfix"
+  },
+  "w4_cache": {
+    "key": "535d14d9f6c91b1fb1604765bea1c460e8e755ade3bb1282f8c0805773b84b5b",
+    "quantization": "w4a8-signed-rne-absmax7-per-output-f32-v1",
+    "layout": "n64-k256-n16-k16-k-n-even-low-v1",
+    "blocks": 28, "projection_weights": 280, "source_block_tensors_released": 560,
+    "projection_source_bytes": 3523215360, "packed_weight_bytes": 880803840,
+    "scale_bytes": 2981888, "disk_total_bytes": 1236214975,
+    "build_process": {"hit": false, "seconds": 16.069, "start_ws_bytes": 208601088, "peak_ws_bytes": 579555328, "end_ws_bytes": 379805696},
+    "reopen_process": {"hit": true, "seconds": 4.213, "start_ws_bytes": 208252928, "peak_ws_bytes": 210579456, "end_ws_bytes": 208474112}
+  },
+  "hardware_verification": {
+    "target": "aie2p-none-unknown-elf, __AIE_ARCH__=21",
+    "weight_transfer": "packed signed INT4, two per byte",
+    "arithmetic": "on-core signed unpack to INT8, two 4x8x16 MACs, INT32 accumulation",
+    "unpack_free": false,
+    "compiler_evidence": ["llvm.aie2p.unpack.I1024.I8.I4", "llvm.aie2p.I512.I1024.ACC2048.mac.conf", "vldb.unpack", "vmac"],
+    "core_object_sha256": "b334d0d0191a964df913c4b294442e51ff98a37a701b75543556e667a7a98796",
+    "random_seed": 42,
+    "random_fixtures": [
+      {"mnk": [64,128,512], "checked": 8192, "mismatches": 0, "elf_sha256": "034ceaa186e74051bb393173e30dad7819c1e4c4d75a61db86f146f472713e03"},
+      {"mnk": [512,2048,1024], "checked": 1048576, "mismatches": 0, "elf_sha256": "1a45210ef57a3182cefaa483d0ebd643ec672ecdbc68a23f5c73835778732602"},
+      {"mnk": [1024,2048,2048], "checked": 2097152, "mismatches": 0, "elf_sha256": "ec5ff0f54ded517b1efafb3b0f0d6d53b503c5912f395196087ef89f1632333f"},
+      {"mnk": [1024,8192,2048], "checked": 8388608, "mismatches": 0, "elf_sha256": "6d772b5cdafc3723209dc2f5a4b7521ca87a4b890bb6e0631235b2014b6e43f1"},
+      {"mnk": [1024,2048,8192], "checked": 2097152, "mismatches": 0, "elf_sha256": "1b33404ab941c62f2020248f809738f204ac45d627a6c1ebde5221acfcc50bb3"}
+    ],
+    "real_w4_projection_calls": 1120,
+    "real_accumulators_checked": 5040,
+    "real_accumulator_mismatches": 0
+  },
+  "runs": {
+    "bf16": {
+      "attention": "baseline", "sampler_s": 31.693, "decode_s": 2.879,
+      "before_sampler_ws_bytes": 1665933312, "end_sampler_ws_bytes": 11237695488, "peak_ws_through_sampler_bytes": 11430006784,
+      "latent_sha256": "44df435b9b782e1a19cfaa66d4d7f8a60456108e220685c8b358b0a42ce25010",
+      "rgb_sha256": "d03970057f9137af10e2ddfd464a207e4b045a16d5a2294213f35ea30f51d62c"
+    },
+    "w8": {
+      "attention": "air-nq8pp", "sampler_s": 16.668, "decode_s": 2.876,
+      "before_sampler_ws_bytes": 1658339328, "end_sampler_ws_bytes": 8408813568, "peak_ws_through_sampler_bytes": 9446735872,
+      "latent_sha256": "4e4de4471ee4c36249a491d21676304c175f43b03ffe64d896df612cea2f8559",
+      "rgb_sha256": "13999516996b5c68461573d9ece6dc42989e0408034bb3a55587918480be5857"
+    },
+    "w4": {
+      "attention": "air-nq8pp", "sampler_s": 73.747, "decode_s": 2.831,
+      "before_sampler_ws_bytes": 1659314176, "end_sampler_ws_bytes": 3063050240, "peak_ws_through_sampler_bytes": 3254468608,
+      "latent_sha256": "b4fd6a24df4bc9cf5a792930e34413ae31db1abaf6c9087e0112db84eee44d9a",
+      "rgb_sha256": "ad0b836a914e3fcf109b3df8e0d60169a62a8d954ebfcc342e00219e80da9729"
+    }
+  },
+  "quality": {
+    "w8_vs_bf16": {"latent_nrmse": 0.3505568494, "rgb_mae_255": 19.68837992, "rgb_psnr_db": 17.32182702},
+    "w4_vs_w8": {"latent_nrmse": 0.6245404693, "rgb_mae_255": 42.15941874, "rgb_psnr_db": 13.21889582},
+    "w4_vs_bf16": {"latent_nrmse": 0.6196243403, "rgb_mae_255": 41.77976481, "rgb_psnr_db": 13.32875484}
+  },
+  "local_artifacts": {
+    "source_archive_sha256": "40f54a6ced43a742ead47cef9b3cc2d9980267e8757985344ebd35f878922c43",
+    "comparison_png_sha256": "28b90f6f4edc0828f67ffb749c6fee96511a1decc18ba4472c7c53b751d806aa",
+    "differences_x4_png_sha256": "c54df329ec879c911232af9ec40ec4cf8480ff3defa20e43872bb78a8574ef3c"
+  }
+}
