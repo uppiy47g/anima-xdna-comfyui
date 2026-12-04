@@ -4815,6 +4815,65 @@ Inspect `comparison.png` at full size; `differences-x4.png` shows absolute
 channel differences multiplied by four and clipped for display. Metrics are
 computed on the **unamplified** decoded RGB and original sampler latents.
 
+### One versus four W4 projection cores (2026-12-04)
+
+**Four cores cut resident four-step sampling from 69.99 to 29.63 seconds
+(2.36x), with bit-identical latents and decoded RGB.** Only the W4 projection
+schedule changed. The new schedule broadcasts one activation tile to four
+cores; each receives packed weights for a different 64-channel output tile.
+Each core still reduces its entire K dimension in the original order, using
+the exact same `w4.o` as the one-core control. There is no cross-core partial
+sum. The linked compute ELFs occupy tile `(0,2)` in the control and tiles
+`(0,2)` through `(3,2)` in the four-core variant. Neither QKV dispatch
+chaining nor the BF16 AIR attention schedule changed in this comparison.
+
+| Median seconds per 512x512, four-step Turbo sample | One core | Four cores | Speedup |
+|---|---:|---:|---:|
+| First sample, empty resident weight buffers | 76.81 | 35.06 | 2.19x |
+| Resident sample, after four model forwards | 69.99 | 29.63 | 2.36x |
+| Of resident sampler: wall time in W4 projection calls | 65.75 | 25.07 | 2.62x |
+| Of projection wall: XRT job setup, submission and wait | 59.78 | 17.88 | 3.34x |
+
+These are nested wall timers, not additive. Four fresh processes ran in
+1/4/4/1-core order. Each sampled twice with the same initial noise, for two
+first and two resident observations per core count. First samples used the
+verified disk cache and uploaded 840 MiB of weights in step 1; resident
+samples uploaded no weights. Sampling excludes cache verification and VAE
+decode. Peak process working set through sampling stayed around 3.0 GiB in
+all four processes. This tests one device, prompt and seed, not linear
+scaling with core count or a change in W4 quality versus BF16.
+
+**Correctness gate.** Both variants ran each of the four full projection
+shapes four times. Every INT32 element matched the exact CPU dot product.
+Each generation made the same 1,120 W4 projection calls. All eight final
+latents matched the original one-core W4 hash; within each process, the first
+and resident latents were also compared element by element. Each process
+decoded its resident latent with the same FP32 VAE: all four RGB arrays
+matched the original W4 PNG pixel for pixel. See the [per-shape ELF hashes,
+individual runs and output hashes](evidence/turbo-w4a8-core-ab.json).
+
+**Reproduction.** The source-only session artifact `w4a8-core-ab.zip` includes
+the original W4 harness plus `multicore.py`, `mc_sample.py` and `mc_report.py`.
+Use the preceding experiment's environment, verified one-core ELFs, cache and
+original W4 reference outputs. Keep the archive beside the extracted scripts
+for the report hash. From that directory, in fresh output directories:
+
+```powershell
+$env:W4_EVIDENCE = Join-Path $repo 'docs\evidence\turbo-w4a8-512.json'
+foreach ($shape in '64 512 512','512 2048 1024','1024 2048 2048','1024 8192 2048','1024 2048 8192') {
+    $dims = $shape.Split(' ')
+    python multicore.py build @dims
+    if ($LASTEXITCODE) { throw "Core or integer-output gate failed: $shape" }
+}
+$run = 0
+foreach ($cores in 1,4,4,1) {
+    $run++
+    python mc_sample.py $cores $run
+    if ($LASTEXITCODE) { throw "A/B generation failed: $run" }
+}
+python mc_report.py
+```
+
 ## Public verification ladder
 
 Set placeholders only in the current shell; do not commit paths or captures.
