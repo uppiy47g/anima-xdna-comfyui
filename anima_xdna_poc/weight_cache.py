@@ -920,6 +920,7 @@ class PackedWeightCache:
         self._mapped = None
         self._mapping_released = False
         self._host_linears: dict[tuple[int, str], torch.Tensor] = {}
+        self._manifest_index: Optional[tuple[Any, dict[str, Any], dict[int, AnimaBlockWeights]]] = None
 
     def identify(self) -> tuple[str, dict[str, Any], CacheTimings]:
         key, descriptor, timings, provisional = self._identify(False)
@@ -1670,7 +1671,7 @@ class PackedWeightCache:
                 shutil.rmtree(temporary)
             raise
 
-    def open(self, rebuild: bool = False) -> CacheStatus:
+    def open(self, rebuild: bool = False, *, map_payload: bool = True) -> CacheStatus:
         status = self.ensure(rebuild)
         if not self.enabled:
             return status
@@ -1750,6 +1751,11 @@ class PackedWeightCache:
                 )
             else:
                 _VERIFIED_PAYLOADS.mark_verified(identity)
+        if not map_payload:
+            self.release_mapping()
+            self._mapping_released = True
+            self.status = status
+            return status
         self._lease = _VERIFIED_PAYLOADS.acquire(identity)
         self._mapped = self._lease.mapped
         elapsed = (time.perf_counter() - started) * 1000
@@ -1775,6 +1781,7 @@ class PackedWeightCache:
         self._mapped = None
         self._mapping_released = False
         self._host_linears.clear()
+        self._manifest_index = None
         if self._lease is not None:
             self._lease.release()
             self._lease = None
@@ -1805,15 +1812,29 @@ class PackedWeightCache:
     def __exit__(self, exc_type, exc_value, traceback):
         self.close()
 
-    def _record(self, identifier: str) -> dict[str, Any]:
+    def _index(
+        self,
+    ) -> tuple[Any, dict[str, Any], dict[int, AnimaBlockWeights]]:
+        """Per-manifest record map (first record per id) and memoized block weights."""
         if self._mapped is None and self._mapping_released:
             self._remap()
         if self.manifest is None or self._mapped is None:
             raise RuntimeError("packed weight cache is not open")
-        for record in self.manifest["tensors"]:
-            if record["id"] == identifier:
-                return record
-        raise UnsupportedTensor(f"packed cache tensor not found: {identifier}")
+        tensors = self.manifest["tensors"]
+        index = getattr(self, "_manifest_index", None)
+        if index is None or index[0] is not tensors:
+            records: dict[str, Any] = {}
+            for record in tensors:
+                records.setdefault(record["id"], record)
+            index = (tensors, records, {})
+            self._manifest_index = index
+        return index
+
+    def _record(self, identifier: str) -> dict[str, Any]:
+        record = self._index()[1].get(identifier)
+        if record is None:
+            raise UnsupportedTensor(f"packed cache tensor not found: {identifier}")
+        return record
 
     def tensor(self, identifier: str) -> torch.Tensor:
         record = self._record(identifier)
@@ -1879,11 +1900,16 @@ class PackedWeightCache:
         return weight
 
     def block_weights(self, block: int) -> AnimaBlockWeights:
+        """Shape-only linear weights plus owned norm tensors; callers never mutate them."""
         if block not in self.blocks:
             raise UnsupportedTensor(
                 f"block {block} is outside cached range "
                 f"[{self.blocks.start}, {self.blocks.stop})"
             )
+        memo = self._index()[2]
+        weights = memo.get(block)
+        if weights is not None:
+            return weights
         tensors = {}
         for name in LINEAR_SHAPES:
             record = self._record(f"{block}:{name}:k0")
@@ -1894,7 +1920,9 @@ class PackedWeightCache:
             )
         for name in NORM_SHAPES:
             tensors[name] = self.norm(block, name)
-        return AnimaBlockWeights(f"transformer_blocks.{block}.", tensors)
+        weights = AnimaBlockWeights(f"transformer_blocks.{block}.", tensors)
+        memo[block] = weights
+        return weights
 
     def prune(self) -> Path:
         key, descriptor, _ = self.identify()

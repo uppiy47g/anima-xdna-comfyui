@@ -1,0 +1,40 @@
+{
+  "date": "2026-12-04",
+  "baseline_revision": "fe0a194",
+  "model": "native BF16 Anima Turbo V1.1",
+  "profile": "int8-attn-l1k64-nq8pp",
+  "loader": "LoadAnimaXDNACache",
+  "seed": 700755787614899,
+  "steps": 4,
+  "cfg": 1,
+  "batch": 1,
+  "sampler": "euler",
+  "scheduler": "simple",
+  "vae": "Qwen Image VAE, Desktop BF16+clfix setting enabled",
+  "cache_format": "w8-rne127-f32-kn-l1k64-v1",
+  "block_files": 28,
+  "all_block_file_hashes_match_prototype": true,
+  "disk_bytes_including_manifest": 2117018073,
+  "harness_sha256": "c1a71f17807f0f18972de772575c3927f4e242608ede1281b648d5ef5ccc7bde",
+  "measurement": "Fresh local ComfyUI server per mode using Desktop's registered environment and workflow. One saved PNG per size in ascending order in each process. Server memory after prompt completion in bytes. Peak working set is cumulative. Hashes compare decoded RGB bytes, not PNG metadata.",
+  "sizes": [
+    {
+      "size": 512,
+      "matching_rgb_sha256": "e15a473efb7bc04da8532c078458a8047abaff6282e5755c885342db8a3457b6",
+      "before": {"working_set": 10262614016, "peak_working_set": 11157540864, "private": 7983603712},
+      "after": {"working_set": 6334361600, "peak_working_set": 6861705216, "private": 8036798464}
+    },
+    {
+      "size": 768,
+      "matching_rgb_sha256": "6fe562466f637b8b3652df20e7b06201f8523d79084e2277ebf97fbd996628b4",
+      "before": {"working_set": 10300571648, "peak_working_set": 11157540864, "private": 8089317376},
+      "after": {"working_set": 6326112256, "peak_working_set": 6861705216, "private": 8071794688}
+    },
+    {
+      "size": 1024,
+      "matching_rgb_sha256": "7bb6d1aeed05524df43f217df803465891af5b2bb9976ad01d1445f40e6dcfac",
+      "before": {"working_set": 10604118016, "peak_working_set": 11756384256, "private": 8385400832},
+      "after": {"working_set": 6757576704, "peak_working_set": 7869046784, "private": 8516116480}
+    }
+  ]
+}

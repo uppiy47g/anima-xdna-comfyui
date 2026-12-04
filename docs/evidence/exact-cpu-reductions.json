@@ -1,0 +1,265 @@
+{
+  "date": "2026-12-04",
+  "experiment": "Exact host reductions in the 512x512 W8A8 path: AIR resident buffers, AdaLN timestep cache, memoized block weights",
+  "parent_evidence": "w8-int8-cache-memory.json",
+  "conditions": {
+    "model": "Turbo V1.1",
+    "resolution": [
+      512,
+      512
+    ],
+    "steps": 4,
+    "batch": 1,
+    "cfg": 1,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "seed": 700755787614899,
+    "profile": "int8-attn-l1k64-nq8pp",
+    "threads": 10,
+    "vae": "FP32 Qwen Image VAE, no clfix; decode excluded from sampler_s",
+    "warm_repeats": 6
+  },
+  "revisions": {
+    "base": "d9f3812",
+    "exact": "8c1fdca",
+    "noadaln": "8c1fdca with ADALN_CACHE_TIMESTEPS = 0 (cache key still computed, nothing kept)"
+  },
+  "modes": {
+    "w8": "production PackedWeightCache (BF16 packed cache, quantize per process)",
+    "w8c": "session INT8 weight cache from the parent experiment; has its own memoized block weights"
+  },
+  "gate": {
+    "latent_sha256": "4e4de4471ee4c36249a491d21676304c175f43b03ffe64d896df612cea2f8559",
+    "rgb_sha256": "13999516996b5c68461573d9ece6dc42989e0408034bb3a55587918480be5857",
+    "all_processes_match": true,
+    "warm_repeats_match_first_latent": true
+  },
+  "process_order": [
+    {
+      "variant": "exact",
+      "mode": "w8c",
+      "warm_samplers_s": [
+        4.979,
+        4.975,
+        4.942,
+        4.937,
+        4.959,
+        4.948
+      ],
+      "note": "hash gate passed in the log; JSON overwritten by the later exact w8c process"
+    },
+    {
+      "variant": "base",
+      "mode": "w8c",
+      "warm_samplers_s": [
+        5.985,
+        5.994,
+        5.892,
+        5.943,
+        5.943,
+        5.918
+      ],
+      "warm_median_s": 5.943,
+      "first_sampler_s": 13.64,
+      "decode_s": 2.86,
+      "step1_private_gib": 6.04,
+      "peak_working_set_through_first_sampler_gib": 4.87,
+      "after_six_warm": {
+        "working_set_gib": 4.11,
+        "private_gib": 5.45
+      },
+      "block_weights_gap_ms_per_forward": 0.8
+    },
+    {
+      "variant": "exact",
+      "mode": "w8",
+      "warm_samplers_s": [
+        5.019,
+        4.997,
+        4.976,
+        4.984,
+        5.019,
+        5.025
+      ],
+      "warm_median_s": 5.008,
+      "first_sampler_s": 15.79,
+      "decode_s": 2.86,
+      "step1_private_gib": 6.13,
+      "peak_working_set_through_first_sampler_gib": 8.95,
+      "after_six_warm": {
+        "working_set_gib": 7.7,
+        "private_gib": 5.33
+      },
+      "block_weights_gap_ms_per_forward": 0.9
+    },
+    {
+      "variant": "base",
+      "mode": "w8",
+      "warm_samplers_s": [
+        6.016,
+        5.949,
+        5.936,
+        6.033,
+        5.951,
+        6.027
+      ],
+      "warm_median_s": 5.983,
+      "first_sampler_s": 16.95,
+      "decode_s": 2.87,
+      "step1_private_gib": 6.41,
+      "peak_working_set_through_first_sampler_gib": 8.93,
+      "after_six_warm": {
+        "working_set_gib": 7.51,
+        "private_gib": 5.15
+      },
+      "block_weights_gap_ms_per_forward": 23.0
+    },
+    {
+      "variant": "exact",
+      "mode": "w8c",
+      "warm_samplers_s": [
+        4.986,
+        5.067,
+        5.019,
+        5.06,
+        4.918,
+        4.925
+      ],
+      "warm_median_s": 5.002,
+      "first_sampler_s": 12.23,
+      "decode_s": 2.96,
+      "step1_private_gib": 5.92,
+      "peak_working_set_through_first_sampler_gib": 4.86,
+      "after_six_warm": {
+        "working_set_gib": 3.66,
+        "private_gib": 4.96
+      },
+      "block_weights_gap_ms_per_forward": 0.7
+    },
+    {
+      "variant": "noadaln",
+      "mode": "w8c",
+      "warm_samplers_s": [
+        5.161,
+        5.12,
+        5.147,
+        5.144,
+        5.188,
+        5.175
+      ],
+      "warm_median_s": 5.154,
+      "first_sampler_s": 11.96,
+      "decode_s": 2.87,
+      "step1_private_gib": 5.92,
+      "peak_working_set_through_first_sampler_gib": 4.9,
+      "after_six_warm": {
+        "working_set_gib": 3.68,
+        "private_gib": 4.97
+      },
+      "block_weights_gap_ms_per_forward": 0.7
+    }
+  ],
+  "warm_stage_medians_ms": {
+    "base_w8c": {
+      "sampler": 5943.2,
+      "air_attention_stage": 1617.3,
+      "air_inner_runner": 1034.1,
+      "air_wrapper_residual": 582.0,
+      "qkv_prepare": 309.5,
+      "adaln_linear_pair": 210.1,
+      "silu": 16.0,
+      "layer_norm_modulation_quantize": 245.0,
+      "host_total": 1243.1,
+      "npu_total": 4120.3,
+      "block_overhead": 231.9,
+      "forward_preprocess": 68.8,
+      "forward_postprocess": 22.1,
+      "forward_unattributed": 110.2,
+      "sampler_outside_forwards": 136.9
+    },
+    "noadaln_w8c": {
+      "sampler": 5153.9,
+      "air_attention_stage": 918.3,
+      "air_inner_runner": 915.9,
+      "air_wrapper_residual": 2.4,
+      "qkv_prepare": 276.4,
+      "adaln_linear_pair": 176.9,
+      "silu": 13.9,
+      "layer_norm_modulation_quantize": 336.4,
+      "host_total": 1230.9,
+      "npu_total": 3404.8,
+      "block_overhead": 107.6,
+      "forward_preprocess": 62.3,
+      "forward_postprocess": 36.0,
+      "forward_unattributed": 161.4,
+      "sampler_outside_forwards": 133.9
+    },
+    "exact_w8c": {
+      "sampler": 5002.3,
+      "air_attention_stage": 914.0,
+      "air_inner_runner": 911.7,
+      "air_wrapper_residual": 2.3,
+      "qkv_prepare": 285.0,
+      "adaln_linear_pair": 0.0,
+      "silu": 0.0,
+      "layer_norm_modulation_quantize": 354.9,
+      "host_total": 1063.5,
+      "npu_total": 3413.0,
+      "block_overhead": 99.6,
+      "forward_preprocess": 64.1,
+      "forward_postprocess": 32.0,
+      "forward_unattributed": 157.2,
+      "sampler_outside_forwards": 144.7
+    },
+    "base_w8": {
+      "sampler": 5983.1,
+      "air_attention_stage": 1598.7,
+      "air_inner_runner": 1038.3,
+      "air_wrapper_residual": 563.4,
+      "qkv_prepare": 313.8,
+      "adaln_linear_pair": 180.4,
+      "silu": 13.8,
+      "layer_norm_modulation_quantize": 251.0,
+      "host_total": 1207.0,
+      "npu_total": 4100.0,
+      "block_overhead": 211.2,
+      "forward_preprocess": 70.8,
+      "forward_postprocess": 25.2,
+      "forward_unattributed": 185.9,
+      "sampler_outside_forwards": 157.2
+    },
+    "exact_w8": {
+      "sampler": 5008.1,
+      "air_attention_stage": 917.8,
+      "air_inner_runner": 915.4,
+      "air_wrapper_residual": 2.4,
+      "qkv_prepare": 285.6,
+      "adaln_linear_pair": 0.0,
+      "silu": 0.0,
+      "layer_norm_modulation_quantize": 365.0,
+      "host_total": 1106.3,
+      "npu_total": 3410.7,
+      "block_overhead": 104.4,
+      "forward_preprocess": 75.2,
+      "forward_postprocess": 32.6,
+      "forward_unattributed": 128.1,
+      "sampler_outside_forwards": 147.6
+    }
+  },
+  "attribution_ms": {
+    "air_resident_buffers": 789.4,
+    "adaln_timestep_cache": 151.6,
+    "all_w8c": 940.9,
+    "all_w8": 975.1,
+    "block_weights_gap_ms_per_forward": {
+      "base_w8c": 0.8,
+      "exact_w8": 0.9,
+      "base_w8": 23.0,
+      "exact_w8c": 0.7,
+      "noadaln_w8c": 0.7
+    },
+    "method": "sampler warm medians; one process per variant, sequential not interleaved"
+  },
+  "source_archive": "exact-cpu-reductions.zip",
+  "source_archive_sha256": "97d798f72077b738326e4110d46962f66cfe95b474e241c0c36590e1ec4f2839"
+}

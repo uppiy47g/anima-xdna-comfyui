@@ -182,7 +182,12 @@ class SharedRuntime:
                 effective_tensor_provider=self.effective_tensor_provider,
             )
             try:
-                runtime.prepare_weight_cache()
+                if cache_backed and self.effective_tensor_provider is None:
+                    from anima_xdna_poc.int8_runtime import persistent_weights_enabled
+
+                    runtime.prepare_weight_cache(int8_weights=persistent_weights_enabled())
+                else:
+                    runtime.prepare_weight_cache()
                 self.effective_tensor_provider = None
                 identity = runtime.source_identity
                 if identity is None:

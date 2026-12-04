@@ -1,4 +1,4 @@
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 import hashlib
 import json
 import os
@@ -23,6 +23,7 @@ from anima_xdna_poc.int8_runtime import (
     require_int8_tokens,
 )
 from anima_xdna_poc.errors import UnsupportedTensor
+from anima_xdna_poc.fused_attention import FusedAttention
 from anima_xdna_poc.vae_optimization import _restrided_upsample_forward, optimize_vae
 
 _PROFILE = {
@@ -328,6 +329,137 @@ class OptimizedProfileTests(unittest.TestCase):
         tail, events, _, _, _ = self._overlapped_feed_forward(2304)
         self.assertTrue(torch.equal(tail, full[:, :2304]))
         self.assertEqual(events, full_events)
+
+    def test_prepare_writes_into_given_outputs_and_rejects_shared_storage(self):
+        attention = FusedAttention.__new__(FusedAttention)
+        attention.threads = 1
+        destinations = []
+        # The native call receives Q/K/V destination pointers just before (rows, keys, threads).
+        attention.prepare_function = lambda *args: destinations.append(args[-6:-3]) or 0
+        inputs = (
+            tuple(torch.zeros(rows, 2048, dtype=torch.int32) for rows in (1024, 512, 512)),
+            tuple(torch.ones(rows, 1) for rows in (1024, 512, 512)),
+            tuple(torch.ones(1, 2048) for _ in range(3)),
+            torch.ones(128, dtype=torch.bfloat16), torch.ones(128, dtype=torch.bfloat16),
+        )
+        out = tuple(torch.empty(16, rows, 128, dtype=torch.bfloat16) for rows in (1024, 512, 512))
+
+        result = attention.prepare(*inputs, out=out)
+        fresh = attention.prepare(*inputs)
+
+        self.assertTrue(all(actual is expected for actual, expected in zip(result, out)))
+        self.assertEqual(destinations, [tuple(x.data_ptr() for x in out), tuple(x.data_ptr() for x in fresh)])
+        with self.assertRaisesRegex(ValueError, "must not share storage"):
+            attention.prepare(*inputs, out=(out[0], out[1], out[1]))
+        with self.assertRaisesRegex(ValueError, r"out key requires contiguous \(16, 512, 128\)"):
+            attention.prepare(*inputs, out=(out[0], out[0].clone(), out[2]))
+        self.assertEqual(len(destinations), 2)
+
+    def test_single_tile_attention_prepares_into_resident_air_buffers(self):
+        for keys in (1024, 512):
+            runtime = self._tiled_runtime()
+            accumulators = tuple(torch.zeros(rows, 2048, dtype=torch.int32) for rows in (1024, keys, keys))
+            runtime.attention_qkv = lambda execution, prefix, hidden, context: (accumulators, "rows", "scales")
+            prepared = []
+
+            def prepare(values, row_scales, weight_scales, query_weight, key_weight, rotary, out=None):
+                assert values is accumulators and (row_scales, weight_scales) == ("rows", "scales")
+                for index, tensor in enumerate(out):
+                    tensor.fill_(index + 1)
+                prepared.append(out)
+                return out
+
+            class FakeAIR:
+                def __init__(self):
+                    self.query = torch.zeros(16, 1024, 128, dtype=torch.bfloat16)
+                    self.key = torch.zeros(16, keys, 128, dtype=torch.bfloat16)
+                    self.value = torch.zeros_like(self.key)
+                    self.output = torch.zeros_like(self.query)
+                    self.launches = []
+
+                def resident(self, tiles):
+                    assert tiles == 1
+                    return (self.query,), self.key, self.value
+
+                def start(self, tile, slot, upload_kv):
+                    self.launches.append((tile, slot, upload_kv))
+                    self.output.copy_(self.query + self.key[:, :1] + self.value[:, :1])
+                    return "pending"
+
+                def finish(self, pending):
+                    assert pending == "pending"
+                    return self.output
+
+            air = FakeAIR()
+            runtime.attention_host = SimpleNamespace(prepare=prepare)
+            execution = SimpleNamespace(
+                attention_runner=SimpleNamespace(runner_for=lambda queries, k: air if (queries, k) == (1024, keys) else None),
+                config=SimpleNamespace(num_heads=16, head_dim=128), runner_device="xdna", metrics=[],
+                host=lambda name, operation: operation(),
+            )
+            hidden = QuantizedActivation(torch.zeros(1024, 2048, dtype=torch.int8), torch.ones(1024, 1))
+
+            output = runtime.attention_air(execution, "attn1", hidden, hidden, None, ("q", "k"))
+
+            self.assertIs(output, air.output)
+            self.assertEqual([tuple(map(id, item)) for item in prepared], [(id(air.query), id(air.key), id(air.value))])
+            self.assertEqual(air.launches, [(0, 0, True)])
+            self.assertTrue(torch.equal(output, torch.full_like(output, 6)))
+            self.assertIn("attn1.air_runner_ms", runtime.sub)
+            # Same accounting as the former per-call AIRAttention.run path.
+            (metric,) = execution.metrics
+            query_bytes, kv_bytes = 2 * 16 * 1024 * 128, 2 * 2 * 16 * keys * 128
+            self.assertEqual(
+                (metric.name, metric.dispatches, metric.estimated_flops,
+                 metric.transfer_bytes, metric.h2d_bytes, metric.d2h_bytes),
+                ("attn1.air_attention", 1, 4 * 16 * 1024 * keys * 128,
+                 2 * query_bytes + kv_bytes, query_bytes + kv_bytes, query_bytes),
+            )
+
+    def test_adaln_modulation_reuses_only_bit_identical_timesteps(self):
+        runtime = OptimizedInt8Runtime.__new__(OptimizedInt8Runtime)
+        runtime.adaln_cache = OrderedDict()
+        calls, stages = [], []
+
+        def adaln_runner(activated, names):
+            calls.append(names)
+            return activated * len(calls)
+
+        def host(name, operation):
+            stages.append(name)
+            return operation()
+
+        execution = SimpleNamespace(host=host, adaln_runner=adaln_runner)
+        cache_a, cache_b = (SimpleNamespace(manifest={"cache_key": key}) for key in "ab")
+
+        def modulation(embedded, index=3, cache=cache_a, prefix="norm1"):
+            runtime.current = (index, cache)
+            return runtime.adaln_modulation(execution, prefix, embedded)
+
+        timestep = torch.tensor([[0.5, -1.0]], dtype=torch.bfloat16)
+        first = modulation(timestep)
+        self.assertIs(modulation(timestep.clone()), first)
+        self.assertEqual(stages, ["norm1.silu", "norm1.adaln_linear_pair"])
+        self.assertEqual(calls, [("norm1.linear_1.weight", "norm1.linear_2.weight")])
+        for variant in (dict(prefix="norm2"), dict(index=4), dict(cache=cache_b)):
+            self.assertIsNot(modulation(timestep, **variant), first)
+        # 0.0 and -0.0 compare equal but differ in bits; only bit-identical inputs are reused.
+        zero = torch.zeros(1, 2, dtype=torch.bfloat16)
+        self.assertIsNot(modulation(-zero), modulation(zero))
+        self.assertEqual(len(calls), 6)
+        runtime.current = None
+        runtime.adaln_modulation(execution, "norm1", timestep)
+        self.assertEqual(len(calls), 7)
+
+        runtime.adaln_cache.clear()
+        with patch("anima_xdna_poc.int8_runtime.ADALN_CACHE_TIMESTEPS", 2):
+            one, two, three = (torch.full((1, 2), value, dtype=torch.bfloat16) for value in (1, 2, 3))
+            kept, dropped = modulation(one), modulation(two)
+            self.assertIs(modulation(one), kept)
+            modulation(three)
+            self.assertEqual(len(runtime.adaln_cache), 2)
+            self.assertIs(modulation(one), kept)
+            self.assertIsNot(modulation(two), dropped)
 
     def test_overlapped_attention_matches_sequential_and_hides_host_work(self):
         def run(overlap, tokens):

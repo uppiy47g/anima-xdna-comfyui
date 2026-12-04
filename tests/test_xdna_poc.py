@@ -33,6 +33,7 @@ from anima_xdna_poc.block_checkpoint import (
     load_block_weights,
 )
 from anima_xdna_poc.chain import AnimaXDNAChainRuntime
+from anima_xdna_poc.int8_weights import open_int8_weights, projection, quant_rows
 from anima_xdna_poc.weight_cache import (
     CacheIntegrityError,
     CacheNamespace,
@@ -109,6 +110,61 @@ def _save_native_blocks(path, config, prefix, count=1, fill=0.0):
 
 
 class PackedWeightCacheTests(unittest.TestCase):
+    def test_persistent_int8_build_hit_release_and_corruption(self):
+        config = _tiny_block_config()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            checkpoint = root / "tiny.safetensors"
+            _save_blocks(checkpoint, config, fill=1.5)
+            def source():
+                return PackedWeightCache(checkpoint, config, 0, 1, root / "cache")
+
+            with mock.patch("anima_xdna_poc.int8_weights.validated_variant", return_value="Turbo V1.1"):
+                bf16 = source()
+                cache, built = open_int8_weights(bf16, False)
+                self.assertFalse(built.hit)
+                self.assertIsNone(bf16._mapped)
+                cache.close()
+                bf16 = source()
+                with mock.patch.object(bf16, "_remap", side_effect=AssertionError("unexpected BF16 map")):
+                    cache, hit = open_int8_weights(bf16, False)
+                    self.assertTrue(hit.hit)
+                    self.assertTrue(cache.block_weights(0)["ff.net.2.weight"].is_meta)
+                    q, s = projection(cache, 0, "attn1.to_q.weight")
+                    weight = cache.host_linear(0, "norm1.linear_1.weight")
+                    norms = cache.block_weights(0)["attn1.norm_q.weight"]
+                    cache.release_mapping()
+                    self.assertTrue(torch.equal(q, projection(cache, 0, "attn1.to_q.weight")[0]))
+                with source() as ref:
+                    expected, scales = quant_rows(ref.tensor("0:attn1.to_q.weight:k0").T)
+                    self.assertTrue(torch.equal(q, expected.T))
+                    self.assertTrue(torch.equal(s, scales.T))
+                    self.assertTrue(torch.equal(norms, ref.norm(0, "attn1.norm_q.weight")))
+                    self.assertTrue(torch.equal(weight, ref.host_linear(0, "norm1.linear_1.weight")))
+                with (hit.path / "block_00.safetensors").open("ab") as f:
+                    f.write(b"x")
+                with self.assertRaisesRegex(CacheIntegrityError, "changed after verification"):
+                    projection(cache, 0, "attn1.to_q.weight")
+                with self.assertRaisesRegex(CacheIntegrityError, "checksum mismatch"):
+                    open_int8_weights(source(), False)
+
+    def test_int8_cache_does_not_replace_other_checkpoints_or_effective_weights(self):
+        config = _tiny_block_config()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            checkpoint = root / "tiny.safetensors"
+            _save_blocks(checkpoint, config)
+            base = _block_tensors(config, 2)
+            for provider in (None, lambda key: base[key.removeprefix("transformer_blocks.0.")]):
+                source = PackedWeightCache(checkpoint, config, 0, 1, root / "cache", effective_tensor_provider=provider)
+                variant = "unclassified" if provider is None else "Turbo V1.1"
+                with mock.patch("anima_xdna_poc.int8_weights.validated_variant", return_value=variant):
+                    cache, _ = open_int8_weights(source, False)
+                self.assertIs(cache, source)
+                self.assertIsNone(cache._mapped)
+                self.assertTrue(cache.block_weights(0)["ff.net.2.weight"].is_meta)
+                cache.close()
+
     def test_effective_weight_cache_keys_exact_values_and_reuses(self):
         config = _tiny_block_config()
         with tempfile.TemporaryDirectory() as directory:
@@ -850,6 +906,44 @@ class PackedWeightCacheTests(unittest.TestCase):
             rebuilt_status = rebuilt.open(rebuild=True)
             rebuilt.close()
             self.assertFalse(rebuilt_status.hit)
+
+    def test_block_weights_are_memoized_until_the_manifest_or_mapping_changes(self):
+        config = _tiny_block_config()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            checkpoint = root / "model.safetensors"
+            _save_blocks(checkpoint, config)
+            cache = PackedWeightCache(checkpoint, config, 0, 1, root / "cache")
+            cache.open()
+            source = load_block_weights(checkpoint, config)
+            weights = cache.block_weights(0)
+
+            self.assertIs(cache.block_weights(0), weights)
+            for name in LINEAR_SHAPES:
+                self.assertTrue(weights[name].is_meta)
+                self.assertEqual(weights[name].shape, source[name].shape)
+            for name in NORM_SHAPES:
+                self.assertTrue(torch.equal(weights[name], source[name]))
+
+            # A replaced tensor list rebuilds the index; duplicate ids keep the first record.
+            tensors = cache.manifest["tensors"]
+            original = cache._record("0:attn1.to_q.weight:k0")
+            cache.manifest["tensors"] = tensors + [dict(original, source_shape=[1, 1])]
+            rebuilt = cache.block_weights(0)
+            self.assertIsNot(rebuilt, weights)
+            self.assertIs(cache._record("0:attn1.to_q.weight:k0"), original)
+            self.assertEqual(rebuilt["attn1.to_q.weight"].shape, source["attn1.to_q.weight"].shape)
+            with self.assertRaisesRegex(UnsupportedTensor, "not found"):
+                cache._record("0:missing:k0")
+
+            cache.manifest["tensors"] = tensors
+            weights = cache.block_weights(0)
+            cache.release_mapping()
+            remapped = cache.block_weights(0)
+            self.assertIsNot(remapped, weights)
+            for name in NORM_SHAPES:
+                self.assertTrue(torch.equal(remapped[name], weights[name]))
+            cache.close()
 
     def test_released_mapping_remaps_lazily_and_rechecks_identity(self):
         config = _tiny_block_config()
