@@ -1,0 +1,890 @@
+{
+  "date": "2026-12-04",
+  "experiment": "All 32 compute cores for the packed W4A8 Turbo V1.1 sampler",
+  "parent_evidence": "turbo-w4a8-core-ab.json",
+  "core_object_sha256": "b334d0d0191a964df913c4b294442e51ff98a37a701b75543556e667a7a98796",
+  "cache_key": "535d14d9f6c91b1fb1604765bea1c460e8e755ade3bb1282f8c0805773b84b5b",
+  "schedule": {
+    "herd": [
+      8,
+      4
+    ],
+    "output_channels_per_core": 64,
+    "activation_rows_per_core": 32,
+    "reduction": "full K per core in original order; no cross-core partial sum",
+    "weights": "one shim stream per column, broadcast down its four cores",
+    "activation": "one shim stream per column into its memtile, split by row to the four cores",
+    "output": "four cores gathered in the column memtile, one shim drain per column",
+    "input_mode": "256-K chunks per stream"
+  },
+  "routing": {
+    "rejected": "activation broadcast across eight columns from one shim: 'arbiter 0 has used up all its msels'",
+    "direct_core_outputs": "32 core-to-shim outputs exceed 16 shim S2MM channels",
+    "single_strip_weight_stream": "aircc access violation (0xC0000005) at 1024x8192x2048; not used"
+  },
+  "conditions": {
+    "resolution": [
+      512,
+      512
+    ],
+    "steps": 4,
+    "batch": 1,
+    "cfg": 1,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "seed": 700755787614899,
+    "vae": "FP32 Qwen Image VAE; decode excluded from sampler_s",
+    "other_settings": "unchanged from parent evidence",
+    "process_core_order": [
+      4,
+      32,
+      32,
+      4
+    ],
+    "samples_per_process": [
+      "first: verified disk cache, empty resident BOs",
+      "resident: second image, after four model forwards"
+    ],
+    "dispatches_per_projection": 1,
+    "projection_calls_per_sample": 1120,
+    "real_i32_checks_per_process": 5040
+  },
+  "gate": {
+    "random_seed": 42,
+    "launches_per_shape_per_variant": 4,
+    "full_i32_mismatches": 0,
+    "comparison": "each launch against exact CPU dot; timings include host packing and output layout, exclude CPU reference",
+    "first_untimed": true,
+    "gemms": [
+      {
+        "mnk": [
+          512,
+          2048,
+          1024
+        ],
+        "checked_i32_per_dispatch": 1048576,
+        "mismatched_i32": 0,
+        "reference_i32_sha256": "ffcf6badd5f62514cbf336a9f76194ee549b4960677c67937456cfa35c9c52e2",
+        "variants": {
+          "4": {
+            "elf_sha256": "e0f4d149767653f6fe3f76c698562cc24355774fd8f5921df6b11bf3140f9485",
+            "linked_compute_tiles": [
+              [
+                0,
+                2
+              ],
+              [
+                1,
+                2
+              ],
+              [
+                2,
+                2
+              ],
+              [
+                3,
+                2
+              ]
+            ],
+            "warm_host_ms": [
+              5.2877,
+              5.8947,
+              5.1299
+            ]
+          },
+          "32": {
+            "elf_sha256": "110b52c3afe6eeeb8c3724d3afe5c243b88caf224d3f851501c79d3efebdd888",
+            "linked_compute_tiles": [
+              [
+                0,
+                2
+              ],
+              [
+                0,
+                3
+              ],
+              [
+                0,
+                4
+              ],
+              [
+                0,
+                5
+              ],
+              [
+                1,
+                2
+              ],
+              [
+                1,
+                3
+              ],
+              [
+                1,
+                4
+              ],
+              [
+                1,
+                5
+              ],
+              [
+                2,
+                2
+              ],
+              [
+                2,
+                3
+              ],
+              [
+                2,
+                4
+              ],
+              [
+                2,
+                5
+              ],
+              [
+                3,
+                2
+              ],
+              [
+                3,
+                3
+              ],
+              [
+                3,
+                4
+              ],
+              [
+                3,
+                5
+              ],
+              [
+                4,
+                2
+              ],
+              [
+                4,
+                3
+              ],
+              [
+                4,
+                4
+              ],
+              [
+                4,
+                5
+              ],
+              [
+                5,
+                2
+              ],
+              [
+                5,
+                3
+              ],
+              [
+                5,
+                4
+              ],
+              [
+                5,
+                5
+              ],
+              [
+                6,
+                2
+              ],
+              [
+                6,
+                3
+              ],
+              [
+                6,
+                4
+              ],
+              [
+                6,
+                5
+              ],
+              [
+                7,
+                2
+              ],
+              [
+                7,
+                3
+              ],
+              [
+                7,
+                4
+              ],
+              [
+                7,
+                5
+              ]
+            ],
+            "compile_s": 4.2,
+            "warm_host_ms": [
+              3.4862,
+              3.492,
+              3.453
+            ]
+          }
+        }
+      },
+      {
+        "mnk": [
+          1024,
+          2048,
+          2048
+        ],
+        "checked_i32_per_dispatch": 2097152,
+        "mismatched_i32": 0,
+        "reference_i32_sha256": "04ea7903b8e505a1ce045f56e6a66348fecc12a4c6a3b1c1fb3b128b0a17c3ed",
+        "variants": {
+          "4": {
+            "elf_sha256": "36ad195c4d6adabef3c2347ed4913969c41f3313a10f6053584743d3ab32ee0c",
+            "linked_compute_tiles": [
+              [
+                0,
+                2
+              ],
+              [
+                1,
+                2
+              ],
+              [
+                2,
+                2
+              ],
+              [
+                3,
+                2
+              ]
+            ],
+            "warm_host_ms": [
+              13.7762,
+              14.947,
+              14.0829
+            ]
+          },
+          "32": {
+            "elf_sha256": "66efbec3a700cd877d0ee239614f0b65c7b676da9481bfcc43ba227bf45cbf9a",
+            "linked_compute_tiles": [
+              [
+                0,
+                2
+              ],
+              [
+                0,
+                3
+              ],
+              [
+                0,
+                4
+              ],
+              [
+                0,
+                5
+              ],
+              [
+                1,
+                2
+              ],
+              [
+                1,
+                3
+              ],
+              [
+                1,
+                4
+              ],
+              [
+                1,
+                5
+              ],
+              [
+                2,
+                2
+              ],
+              [
+                2,
+                3
+              ],
+              [
+                2,
+                4
+              ],
+              [
+                2,
+                5
+              ],
+              [
+                3,
+                2
+              ],
+              [
+                3,
+                3
+              ],
+              [
+                3,
+                4
+              ],
+              [
+                3,
+                5
+              ],
+              [
+                4,
+                2
+              ],
+              [
+                4,
+                3
+              ],
+              [
+                4,
+                4
+              ],
+              [
+                4,
+                5
+              ],
+              [
+                5,
+                2
+              ],
+              [
+                5,
+                3
+              ],
+              [
+                5,
+                4
+              ],
+              [
+                5,
+                5
+              ],
+              [
+                6,
+                2
+              ],
+              [
+                6,
+                3
+              ],
+              [
+                6,
+                4
+              ],
+              [
+                6,
+                5
+              ],
+              [
+                7,
+                2
+              ],
+              [
+                7,
+                3
+              ],
+              [
+                7,
+                4
+              ],
+              [
+                7,
+                5
+              ]
+            ],
+            "compile_s": 6.1,
+            "warm_host_ms": [
+              8.1384,
+              9.3636,
+              8.2502
+            ]
+          }
+        }
+      },
+      {
+        "mnk": [
+          1024,
+          8192,
+          2048
+        ],
+        "checked_i32_per_dispatch": 8388608,
+        "mismatched_i32": 0,
+        "reference_i32_sha256": "611c1b717ddeebbead6a28d75a50b6386fdb8484252fa6ccbe72567050a5170d",
+        "variants": {
+          "4": {
+            "elf_sha256": "f584dc77e0388e21cd06e9938b2d46e41220837820f8e99e138f08fdd927f35f",
+            "linked_compute_tiles": [
+              [
+                0,
+                2
+              ],
+              [
+                1,
+                2
+              ],
+              [
+                2,
+                2
+              ],
+              [
+                3,
+                2
+              ]
+            ],
+            "warm_host_ms": [
+              50.5749,
+              50.6668,
+              52.535
+            ]
+          },
+          "32": {
+            "elf_sha256": "ccc43bfdf3dcdb2d0b8c3855bdac55bf344f11181cb11439fadd16ac7b8e6fb8",
+            "linked_compute_tiles": [
+              [
+                0,
+                2
+              ],
+              [
+                0,
+                3
+              ],
+              [
+                0,
+                4
+              ],
+              [
+                0,
+                5
+              ],
+              [
+                1,
+                2
+              ],
+              [
+                1,
+                3
+              ],
+              [
+                1,
+                4
+              ],
+              [
+                1,
+                5
+              ],
+              [
+                2,
+                2
+              ],
+              [
+                2,
+                3
+              ],
+              [
+                2,
+                4
+              ],
+              [
+                2,
+                5
+              ],
+              [
+                3,
+                2
+              ],
+              [
+                3,
+                3
+              ],
+              [
+                3,
+                4
+              ],
+              [
+                3,
+                5
+              ],
+              [
+                4,
+                2
+              ],
+              [
+                4,
+                3
+              ],
+              [
+                4,
+                4
+              ],
+              [
+                4,
+                5
+              ],
+              [
+                5,
+                2
+              ],
+              [
+                5,
+                3
+              ],
+              [
+                5,
+                4
+              ],
+              [
+                5,
+                5
+              ],
+              [
+                6,
+                2
+              ],
+              [
+                6,
+                3
+              ],
+              [
+                6,
+                4
+              ],
+              [
+                6,
+                5
+              ],
+              [
+                7,
+                2
+              ],
+              [
+                7,
+                3
+              ],
+              [
+                7,
+                4
+              ],
+              [
+                7,
+                5
+              ]
+            ],
+            "compile_s": 21.4,
+            "warm_host_ms": [
+              27.8461,
+              27.6849,
+              27.7289
+            ]
+          }
+        }
+      },
+      {
+        "mnk": [
+          1024,
+          2048,
+          8192
+        ],
+        "checked_i32_per_dispatch": 2097152,
+        "mismatched_i32": 0,
+        "reference_i32_sha256": "3e187f71a6b9d906b46ac1aa5ef2e091db857df83aec07e45261789ce722992e",
+        "variants": {
+          "4": {
+            "elf_sha256": "31b3decf3054f50fb82e2c63eb2597a9590d258325c785b186424f77499ea3c2",
+            "linked_compute_tiles": [
+              [
+                0,
+                2
+              ],
+              [
+                1,
+                2
+              ],
+              [
+                2,
+                2
+              ],
+              [
+                3,
+                2
+              ]
+            ],
+            "warm_host_ms": [
+              32.7708,
+              34.5805,
+              34.6379
+            ]
+          },
+          "32": {
+            "elf_sha256": "790e5705b63d5fc3122cc669e7f7ad627695b82ab459f44c37b0a66a238b6d69",
+            "linked_compute_tiles": [
+              [
+                0,
+                2
+              ],
+              [
+                0,
+                3
+              ],
+              [
+                0,
+                4
+              ],
+              [
+                0,
+                5
+              ],
+              [
+                1,
+                2
+              ],
+              [
+                1,
+                3
+              ],
+              [
+                1,
+                4
+              ],
+              [
+                1,
+                5
+              ],
+              [
+                2,
+                2
+              ],
+              [
+                2,
+                3
+              ],
+              [
+                2,
+                4
+              ],
+              [
+                2,
+                5
+              ],
+              [
+                3,
+                2
+              ],
+              [
+                3,
+                3
+              ],
+              [
+                3,
+                4
+              ],
+              [
+                3,
+                5
+              ],
+              [
+                4,
+                2
+              ],
+              [
+                4,
+                3
+              ],
+              [
+                4,
+                4
+              ],
+              [
+                4,
+                5
+              ],
+              [
+                5,
+                2
+              ],
+              [
+                5,
+                3
+              ],
+              [
+                5,
+                4
+              ],
+              [
+                5,
+                5
+              ],
+              [
+                6,
+                2
+              ],
+              [
+                6,
+                3
+              ],
+              [
+                6,
+                4
+              ],
+              [
+                6,
+                5
+              ],
+              [
+                7,
+                2
+              ],
+              [
+                7,
+                3
+              ],
+              [
+                7,
+                4
+              ],
+              [
+                7,
+                5
+              ]
+            ],
+            "compile_s": 6.2,
+            "warm_host_ms": [
+              15.7628,
+              17.196,
+              16.6061
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "runs": [
+    {
+      "order": 1,
+      "cores": 4,
+      "samples": [
+        {
+          "phase": "first",
+          "sampler_s": 35.4953,
+          "projection_wall_s": 25.8034,
+          "xrt_submit_wait_s": 17.0734,
+          "peak_ws_bytes": 3237330944
+        },
+        {
+          "phase": "resident",
+          "sampler_s": 28.3623,
+          "projection_wall_s": 24.0435,
+          "xrt_submit_wait_s": 17.0819,
+          "peak_ws_bytes": 3240255488
+        }
+      ],
+      "decode_s": 2.9019
+    },
+    {
+      "order": 2,
+      "cores": 32,
+      "samples": [
+        {
+          "phase": "first",
+          "sampler_s": 23.2561,
+          "projection_wall_s": 13.9213,
+          "xrt_submit_wait_s": 5.2353,
+          "peak_ws_bytes": 3240456192
+        },
+        {
+          "phase": "resident",
+          "sampler_s": 17.1093,
+          "projection_wall_s": 12.6292,
+          "xrt_submit_wait_s": 5.2303,
+          "peak_ws_bytes": 3240456192
+        }
+      ],
+      "decode_s": 2.8366
+    },
+    {
+      "order": 3,
+      "cores": 32,
+      "samples": [
+        {
+          "phase": "first",
+          "sampler_s": 22.9125,
+          "projection_wall_s": 13.9372,
+          "xrt_submit_wait_s": 5.2378,
+          "peak_ws_bytes": 3259600896
+        },
+        {
+          "phase": "resident",
+          "sampler_s": 16.4042,
+          "projection_wall_s": 12.242,
+          "xrt_submit_wait_s": 5.2149,
+          "peak_ws_bytes": 3259600896
+        }
+      ],
+      "decode_s": 2.8391
+    },
+    {
+      "order": 4,
+      "cores": 4,
+      "samples": [
+        {
+          "phase": "first",
+          "sampler_s": 35.0241,
+          "projection_wall_s": 25.6608,
+          "xrt_submit_wait_s": 17.0152,
+          "peak_ws_bytes": 3245338624
+        },
+        {
+          "phase": "resident",
+          "sampler_s": 28.6163,
+          "projection_wall_s": 24.1957,
+          "xrt_submit_wait_s": 17.0285,
+          "peak_ws_bytes": 3247841280
+        }
+      ],
+      "decode_s": 2.8553
+    }
+  ],
+  "medians_s": {
+    "4": {
+      "first": {
+        "sampler_s": 35.2597,
+        "projection_wall_s": 25.7321,
+        "xrt_submit_wait_s": 17.0443
+      },
+      "resident": {
+        "sampler_s": 28.4893,
+        "projection_wall_s": 24.1196,
+        "xrt_submit_wait_s": 17.0552
+      }
+    },
+    "32": {
+      "first": {
+        "sampler_s": 23.0843,
+        "projection_wall_s": 13.9292,
+        "xrt_submit_wait_s": 5.2365
+      },
+      "resident": {
+        "sampler_s": 16.7568,
+        "projection_wall_s": 12.4356,
+        "xrt_submit_wait_s": 5.2226
+      }
+    }
+  },
+  "output": {
+    "model_fingerprint": "066b4281037504b1b7200ecd65b4182fc765ed882ecd5ca650db7308246a8dee",
+    "initial_noise_sha256": "07a0d5cfce4426ca50681b36a27875338e0c15232548d16a928ee719b80c75a8",
+    "latent_sha256": "b4fd6a24df4bc9cf5a792930e34413ae31db1abaf6c9087e0112db84eee44d9a",
+    "rgb_sha256": "ad0b836a914e3fcf109b3df8e0d60169a62a8d954ebfcc342e00219e80da9729",
+    "bitwise_equal_to_original_w4": true
+  },
+  "source_archive": "w4a8-all-core.zip",
+  "source_archive_sha256": "92aecb8ff2a653b3442d6a5a57623f98d924bddad90cf1b0dd5d5863225684b2"
+}

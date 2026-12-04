@@ -4874,6 +4874,90 @@ foreach ($cores in 1,4,4,1) {
 python mc_report.py
 ```
 
+### All 32 W4 projection cores (2026-12-04)
+
+**All 32 compute cores cut resident four-step sampling from 28.49 to 16.76
+seconds (1.70x) versus four cores, with bit-identical latents and decoded
+RGB.** Strix has eight columns, each with four compute tiles (rows 2-5), one
+memtile and one shim. The new projection schedule uses an 8x4 herd: each
+column owns 64 output channels and each row 32 activation rows. Every core
+still reduces its entire K dimension in the original order with the same
+`w4.o`; there is no cross-core partial sum. All four projection ELFs link
+compute tiles in columns 0-7 and rows 2-5. QKV chaining, the BF16 AIR
+attention schedule and every other setting stayed as in the four-core test.
+
+| Median seconds per 512x512, four-step Turbo sample | Four cores | 32 cores | Speedup |
+|---|---:|---:|---:|
+| First sample, empty resident weight buffers | 35.26 | 23.08 | 1.53x |
+| Resident sample, after four model forwards | 28.49 | 16.76 | 1.70x |
+| Of resident sampler: wall time in W4 projection calls | 24.12 | 12.44 | 1.94x |
+| Of projection wall: XRT job setup, submission and wait | 17.06 | 5.22 | 3.27x |
+
+These are nested wall timers, not additive. Four fresh processes ran in
+4/32/32/4-core order. Each sampled twice with the same initial noise, as in
+the four-core test. First samples uploaded 840 MiB of weights in step 1;
+resident samples uploaded none. Peak process working set stayed around
+3.0 GiB in all four processes. The four-core medians reproduce the earlier
+test (29.63 s resident) within 4%. Compared with that test's one-core median
+(69.99 s, a different process set), 32 cores are 4.2x faster.
+
+**Routing.** Only flows within a column routed, as in the production INT8
+GEMMs. A first design broadcast each activation row from one shim across all
+eight columns; physical routing failed with `tile op arbiter 0 has used up
+all its msels`. Sending all 32 core outputs directly to shims would need 32
+S2MM channels, but the eight shims have 16. The working schedule therefore
+gives each column its own activation stream into its memtile, which splits
+the rows across the four cores. Each column's packed weights stream from its
+shim and are broadcast down the column. The four core outputs are gathered in
+the column's memtile and drained over one shim channel. Inputs still stream
+in 256-K chunks. A variant that streamed each column's weights as one
+contiguous K strip crashed `aircc.exe` (`0xC0000005`) at 1024x8192x2048 and
+was not used.
+
+| Projection `(M,N,K)` | Four cores, warm ms | 32 cores, warm ms | Speedup |
+|---|---:|---:|---:|
+| 512x2048x1024 | 5.29 | 3.49 | 1.52x |
+| 1024x2048x2048 | 14.08 | 8.25 | 1.71x |
+| 1024x8192x2048 | 50.67 | 27.73 | 1.83x |
+| 1024x2048x8192 | 34.58 | 16.61 | 2.08x |
+
+These standalone per-call medians include host packing and output layout.
+They exclude the CPU reference.
+
+**Where the time went.** The resident sampler spent 12.44 s in W4 projection
+calls, of which XRT took 5.22 s. Host work inside those calls stayed at about
+7.1 s for both core counts, and about 4.3 s was spent outside projection
+calls. After this change, the largest W4 cost is host-side activation
+quantization and layout, not NPU compute. More cores cannot remove that.
+
+**Correctness gate.** The 32-core ELF for each full projection shape ran four
+times. Every INT32 element matched the exact CPU dot product. Each generation
+made the same 1,120 W4 projection calls. All eight final latents matched the
+original one-core W4 hash, and all four decoded RGB arrays matched the
+original W4 PNG pixel for pixel. See the [per-shape ELF hashes, individual
+runs and output hashes](evidence/turbo-w4a8-all-core.json).
+
+**Reproduction.** The source-only session artifact `w4a8-all-core.zip` adds
+`mc32.py` and `all_report.py` to the four-core archive and extends
+`mc_sample.py`. Use the four-core experiment's environment and verified
+four-core ELFs. Keep the archive beside the extracted scripts for the report
+hash. From that directory:
+
+```powershell
+foreach ($shape in '512 2048 1024','1024 2048 2048','1024 8192 2048','1024 2048 8192') {
+    $dims = $shape.Split(' ')
+    python mc32.py build chunked @dims
+    if ($LASTEXITCODE) { throw "Core or integer-output gate failed: $shape" }
+}
+$run = 0
+foreach ($cores in 4,32,32,4) {
+    $run++
+    python mc_sample.py $cores $run all chunked
+    if ($LASTEXITCODE) { throw "A/B generation failed: $run" }
+}
+python all_report.py
+```
+
 ## Public verification ladder
 
 Set placeholders only in the current shell; do not commit paths or captures.
