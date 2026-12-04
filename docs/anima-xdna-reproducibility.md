@@ -4958,6 +4958,188 @@ foreach ($cores in 4,32,32,4) {
 python all_report.py
 ```
 
+## Persistent INT8 W8A8 weight cache and warm 512x512 profile (2026-12-04)
+
+This is an isolated experiment, not an installed ComfyUI profile. The
+production `int8-attn-l1k64-nq8pp` path, this revision's `anima_xdna_poc` and
+`comfyui_xdna_nodes`, and the native Turbo checkpoint are unchanged; the
+experiment patches them from session scripts. See the
+[machine-readable evidence](evidence/w8-int8-cache-memory.json).
+
+**With a persistent INT8 weight cache, the W8A8 sampler never maps the BF16
+packed cache. The process working-set peak through the first sample fell
+from 8.92 to 4.88 GiB, the first four-step sample took 13.19 instead of
+17.19 seconds, and the latent and decoded RGB stayed bit-identical.** Private
+bytes (commit charge) did not fall. The warm sample median was 5.83 s versus
+5.99 s.
+
+**Cache.** Today each W8A8 process quantizes its 280 projection weights from
+the mapped BF16 packed cache. The experiment builds them once instead. It
+uses the same `quant_rows` expressions as `OptimizedInt8Runtime`
+(`attention_weight` and `int8_project_start`) on the same packed BF16
+tensors: round to nearest even, `[-127,127]`, and one float32 scale per output
+channel. It stores them in the layouts the GEMMs receive. Each of the 28
+block files also holds that block's BF16 AdaLN linears and norms. The cache
+key hashes the BF16 cache key and payload hash, the scheme, the schedule
+(`l1k64`) and the source of `quant_rows`. Opening the cache checks the BF16
+manifest's source guard against the checkpoint, the identity, the Turbo V1.1
+fingerprint and the SHA-256 of all 28 block files. Building from a BF16 cache
+hit took 15.04 s, with a builder peak working set of 4.33 GiB.
+
+| INT8 cache content | Bytes |
+|---|---:|
+| INT8 projection weights (280) | 1,761,607,680 |
+| Float32 scales | 2,981,888 |
+| BF16 AdaLN linears | 352,321,536 |
+| BF16 norms | 28,672 |
+| Total on disk, with safetensors headers | 2,117,545,697 |
+
+The BF16 packed payload it replaces at run time is 3,963,645,952 bytes. In
+the patched process, the cache-backed loader opened the INT8 cache instead
+of `PackedWeightCache`, which was never constructed. Each of the 280 weights
+was read once, in the first sample, and uploaded to its resident XRT buffer.
+
+**A copy-on-write trap.** The first INT8-cache process reached 38.36 GiB of
+private bytes in step 1. In safetensors 0.8.0, `get_tensor` returns a view into
+a copy-on-write mapping of the whole block file. Each retained scale, AdaLN
+or norm tensor therefore kept its own committed mapping of a 75 MB file. The
+loader now copies every retained tensor before closing the file. Only the
+corrected loader is reported below.
+
+**Memory.** Two fresh processes, each with a first sample followed by six warm
+samples:
+
+| Process memory (GiB) | BF16 packed cache | INT8 cache |
+|---|---:|---:|
+| Before sampler: working set / peak | 1.54 / 5.15 | 1.55 / 2.73 |
+| Before sampler: private | 2.85 | 2.84 |
+| Step 1 of first sample: working set / private | 8.69 / 6.41 | 4.72 / 6.04 |
+| Peak working set through all samples | 8.92 | 4.88 |
+| After six warm samples: working set / private | 7.58 / 5.23 | 3.99 / 5.33 |
+| After model close and FP32 VAE decode: working set / private | 3.88 / 5.34 | 3.95 / 5.40 |
+
+The working-set reduction of about 4 GiB is the file-backed BF16 mapping that
+the production path keeps open while sampling. Those pages are not commit
+charge, so private bytes are about the same in both modes. From before the
+sampler to the end of the first sample they grow by 2.6 GiB (BF16 cache) and
+2.8 GiB (INT8 cache), with a step-1 high of 6.41 and 6.04 GiB. Contributors
+include the XRT buffers holding
+1.64 GiB of INT8 weights, the 0.33 GiB of BF16 AdaLN host copies, the AIR and
+activation buffers, and allocator retention; they were not separated. Task
+Manager's default *Memory* column (private working set) was not recorded.
+
+| Seconds | BF16 packed cache | INT8 cache |
+|---|---:|---:|
+| Model prepare (cache-backed loader) | 7.31 (6.50) | 1.62 (1.60) |
+| Of which INT8 cache open and SHA-256 check | - | 1.50 |
+| First four-step sample | 17.19 (17.59) | 13.19 (13.23) |
+| Warm four-step sample, median of six | 5.99 | 5.83 |
+| FP32 VAE decode | 2.96 | 2.94 |
+
+Parenthesized values are from an earlier single-sample process of the same
+mode. The BF16 path's first sample includes quantizing 280 weights; both
+include the first-forward attention verification. Five processes ran in this
+order: BF16 cache, INT8 cache without the copy, INT8 cache, INT8 cache
+profile, BF16 cache profile. **Every process and every warm repeat produced
+latent `4e4de447...` and RGB `13999516...`**, the hashes of the W8A8 image in
+the [INT4 experiment](#packed-int4-weights-on-strix-turbo-v11-at-512x512-2026-12-04).
+
+### Warm W8A8 profile at 512x512
+
+The warm samples ran in one process per mode, not as an interleaved A/B. They
+used the runtime's stage timers plus a timer around the AIR runner. Medians
+per four-step sample, INT8 cache process (896 NPU dispatches):
+
+| Stage, summed over 4 forwards x 28 blocks | ms |
+|---|---:|
+| AIR attention, stage wall | 1,592.8 |
+| Of which inner AIR runner (1,024 / 512 keys: 599.4 / 432.9) | 1,032.0 |
+| Of which wrapper residual | 560.0 |
+| Q/K/V chains (runner 921.0) | 949.2 |
+| MLP proj_in (kernel wait 513.1) | 600.5 |
+| MLP proj_out (kernel wait 378.0) | 480.9 |
+| Attention output projections (kernel wait 353.0) | 460.8 |
+| **NPU stages** | **4,088.8** |
+| Host Q/K RMSNorm, RoPE and AIR input layout (`qkv_prepare`) | 298.2 |
+| Host LayerNorm, modulation and quantize | 232.4 |
+| Host dequantize and gated residual | 199.1 |
+| Host AdaLN linear pairs | 187.5 |
+| Host MLP middle: dequantize, GELU, quantize | 165.0 |
+| Host AIR output layout and quantize | 83.7 |
+| Host SiLU | 15.1 |
+| **Host stages** | **1,181.9** |
+| Block overhead outside stage timers | 212.3 |
+| Forward preprocess / postprocess / unattributed | 72.7 / 20.3 / 99.4 |
+| Sampler outside model forwards | 136.2 |
+
+These are medians of components, so they do not add up exactly to the 5,831 ms
+sample. In the BF16-cache process, the NPU and host totals are within 3%
+(4,106.3 and 1,216.0 ms) and single stages within 9%. The exception is the
+unattributed forward time (188.6 ms). In
+production, `chain.run_range` calls `PackedWeightCache.block_weights` before
+it starts each block timer. That call rebuilds the block's meta tensors and
+norm copies on every forward, and each tensor lookup scans all 644 manifest
+records. This costs 23.4 ms per forward, against 0.7 ms with the INT8
+cache's memoized block weights.
+
+**NPU idle time.** The time spent waiting on or calling the NPU is at most
+3,197 ms per sample. That is the projection kernel waits plus the Q/K/V and
+AIR runner calls, including their transfers. The rest, at least 2,634 ms (45%),
+is host work while the NPU idles, because 512x512 runs each block's stages one
+after another. The [1024x1024 overlap](#int8-at-1024x1024-with-hostnpu-overlap-2026-11-17)
+hides host work behind NPU jobs across query tiles; 512x512 has a single
+1,024-row tile.
+
+**Candidate host reductions (not implemented).** Ordered by expected size,
+exact ones first:
+
+- *AIR wrapper residual, up to 560 ms.* Writing prepared Q/K/V into the
+  resident buffers that `AIRAttention.resident`/`start`/`finish` already use
+  at 1024x1024 would remove the staging copies at 512x512. The residual is
+  about 2.5 ms per call, still more than the standalone bench explains (see
+  the [scale-out section](#air-attention-schedule-scale-out-kv-buffering-and-a-16-core-column-split-2026-11-06)).
+  Any finite check that is dropped must first be shown redundant.
+- *AdaLN, about 203 ms (linear pairs plus SiLU).* With fixed weights, this
+  depends only on the timestep embedding. A per-timestep cache is exact but
+  saves time only when the same timesteps recur, for example in repeated
+  generations with the same steps and scheduler.
+- *Production `block_weights` rebuild, about 94 ms.* Memoize per block or index
+  the manifest records. Exact.
+- *Host epilogues on the NPU, up to 979 ms.* Moving Q/K preparation, modulation
+  and quantize, gated residual, the GELU middle or the AIR output layout to
+  the NPU would change output bits. Each would need the quality gates used for
+  the [QK/scale experiment](#real-model-qkscale-experiment-turbo-v11-four-steps).
+- *VAE decode, 2.9 s FP32 on the CPU per image.* This is outside the sampler
+  and is the largest remaining CPU job. The
+  [BF16+clfix variant](#vae-decode-bf16-channels_last-and-an-upsample-stride-fix-2026-11-06)
+  already halves it, with a measured output change.
+
+**Limits.** One prompt, seed and resolution. Memory is per-process
+working set and private bytes from `psutil`, not system or NPU memory. The
+cache is valid only for the `l1k64` INT8 schedule and the BF16 cache it was
+derived from; LoRA is not supported. Warm timings come from one process per
+mode.
+
+**Reproduction.** The source-only session artifact `w8-int8-cache.zip` (hash
+in the evidence) contains the W4 experiment's sources plus `w8_cache.py`,
+`sample_w8c.py`, `prof_report.py` and `w8c_report.py`, and extends
+`sample.py` with the `w8c` mode and `W8_REPEATS`. Use the
+[INT4 experiment](#packed-int4-weights-on-strix-turbo-v11-at-512x512-2026-12-04)'s
+environment. The BF16 packed cache must already exist. Keep the archive
+beside the extracted scripts for the report hash. From that directory:
+
+```powershell
+python w8_cache.py $env:W4_MODEL
+if ($LASTEXITCODE) { throw 'INT8 cache creation failed' }
+$env:W8_REPEATS = '6'
+foreach ($mode in 'w8c','w8') {
+    python sample.py $mode *> "run-$mode-prof.log"
+    if ($LASTEXITCODE) { throw "Generation or hash gate failed: $mode" }
+}
+python prof_report.py w8c w8
+python w8c_report.py
+```
+
 ## Public verification ladder
 
 Set placeholders only in the current shell; do not commit paths or captures.

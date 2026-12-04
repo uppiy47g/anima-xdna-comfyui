@@ -1,0 +1,251 @@
+{
+  "date": "2026-12-04",
+  "experiment": "Persistent INT8 W8A8 weight cache without the BF16 packed-cache mapping, and warm 512x512 W8A8 profile",
+  "parent_evidence": "turbo-w4a8-512.json",
+  "conditions": {
+    "model": "Turbo V1.1",
+    "resolution": [
+      512,
+      512
+    ],
+    "steps": 4,
+    "batch": 1,
+    "cfg": 1,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "seed": 700755787614899,
+    "profile": "int8-attn-l1k64-nq8pp",
+    "threads": 10,
+    "vae": "FP32 Qwen Image VAE, no clfix; decode excluded from sampler_s",
+    "code_revision": "0e19419 anima_xdna_poc and comfyui_xdna_nodes, unmodified; harness patches only"
+  },
+  "cache": {
+    "scheme": "w8-int8-rne-absmax127-per-output-f32-from-bf16-packed-v1",
+    "schedule": "l1k64",
+    "key": "931fcb0a7b2b153ad3e36877805dcff4742b88c963553cfc681fdde1698f12c9",
+    "bf16_cache_key": "932742447a74a7168f87fb63b59f8bd0d97bc998e627dcd01731513dabb1a94c",
+    "bf16_payload_sha256": "ee1d2364f08971520b516c0084e82205f33cdbd681e3381bf588f52e8633b727",
+    "quantizer_sha256": "1f0688884c812a3ab3e853dcd84728ce1a32f08dfcd1e1d57fe786fc379a9ef0",
+    "build_s": 15.04,
+    "built_from_verified_bf16_cache_hit": true,
+    "builder_peak_working_set_gib": 4.33,
+    "bytes": {
+      "int8_weights": 1761607680,
+      "scales": 2981888,
+      "adaln_bf16": 352321536,
+      "norms_bf16": 28672,
+      "on_disk": 2117545697
+    },
+    "bf16_packed_cache_payload_bytes": 3963645952,
+    "open_verify_ms": 1499.4,
+    "int8_projection_loads": 280,
+    "int8_loaded_bytes": 1761607680,
+    "bf16_packed_cache_constructed": 0
+  },
+  "gate": {
+    "latent_sha256": "4e4de4471ee4c36249a491d21676304c175f43b03ffe64d896df612cea2f8559",
+    "rgb_sha256": "13999516996b5c68461573d9ece6dc42989e0408034bb3a55587918480be5857",
+    "model_fingerprint": "066b4281037504b1b7200ecd65b4182fc765ed882ecd5ca650db7308246a8dee",
+    "initial_noise_sha256": "07a0d5cfce4426ca50681b36a27875338e0c15232548d16a928ee719b80c75a8",
+    "all_processes_match": true,
+    "warm_repeats_match_first_latent": true
+  },
+  "process_order": [
+    {
+      "process": "w8 (BF16 packed cache, quantize per process)",
+      "first_sampler_s": 17.59,
+      "peak_working_set_through_first_sampler_gib": 8.88,
+      "step1_private_gib": 6.39
+    },
+    {
+      "process": "w8c (INT8 cache, safetensors views retained)",
+      "first_sampler_s": 15.82,
+      "peak_working_set_through_first_sampler_gib": 5.6,
+      "step1_private_gib": 38.36,
+      "note": "superseded"
+    },
+    {
+      "process": "w8c (INT8 cache, retained tensors copied)",
+      "first_sampler_s": 13.23,
+      "peak_working_set_through_first_sampler_gib": 4.86,
+      "step1_private_gib": 6.06
+    },
+    {
+      "process": "w8c profile process",
+      "first_sampler_s": 13.19,
+      "peak_working_set_through_first_sampler_gib": 4.88,
+      "step1_private_gib": 6.04
+    },
+    {
+      "process": "w8 profile process",
+      "first_sampler_s": 17.19,
+      "peak_working_set_through_first_sampler_gib": 8.92,
+      "step1_private_gib": 6.41
+    }
+  ],
+  "first_run": {
+    "w8": {
+      "model_prepare_ms": 7311.0,
+      "first_sampler_s": 17.19,
+      "decode_s": 2.96,
+      "before_sampler": {
+        "working_set_gib": 1.54,
+        "peak_working_set_gib": 5.15,
+        "private_gib": 2.85
+      },
+      "step_working_set_gib": [
+        8.69,
+        8.34,
+        8.39,
+        7.81
+      ],
+      "step_private_gib": [
+        6.41,
+        5.99,
+        6.08,
+        5.44
+      ],
+      "peak_working_set_through_first_sampler_gib": 8.92,
+      "after_decode": {
+        "working_set_gib": 3.88,
+        "private_gib": 5.34
+      },
+      "latent_sha256": "4e4de4471ee4c36249a491d21676304c175f43b03ffe64d896df612cea2f8559",
+      "rgb_sha256": "13999516996b5c68461573d9ece6dc42989e0408034bb3a55587918480be5857"
+    },
+    "w8c": {
+      "model_prepare_ms": 1623.8,
+      "first_sampler_s": 13.19,
+      "decode_s": 2.94,
+      "before_sampler": {
+        "working_set_gib": 1.55,
+        "peak_working_set_gib": 2.73,
+        "private_gib": 2.84
+      },
+      "step_working_set_gib": [
+        4.72,
+        4.72,
+        4.7,
+        4.31
+      ],
+      "step_private_gib": [
+        6.04,
+        6.06,
+        6.04,
+        5.63
+      ],
+      "peak_working_set_through_first_sampler_gib": 4.88,
+      "after_decode": {
+        "working_set_gib": 3.95,
+        "private_gib": 5.4
+      },
+      "latent_sha256": "4e4de4471ee4c36249a491d21676304c175f43b03ffe64d896df612cea2f8559",
+      "rgb_sha256": "13999516996b5c68461573d9ece6dc42989e0408034bb3a55587918480be5857"
+    }
+  },
+  "warm": {
+    "w8": {
+      "samplers_s": [
+        6.03,
+        5.894,
+        6.014,
+        5.959,
+        6.035,
+        5.937
+      ],
+      "median_s": 5.987,
+      "working_set_after_each_gib": [
+        7.53,
+        7.52,
+        7.52,
+        7.47,
+        7.55,
+        7.58
+      ],
+      "private_after_each_gib": [
+        5.17,
+        5.15,
+        5.16,
+        5.09,
+        5.18,
+        5.23
+      ],
+      "peak_working_set_process_gib": 8.92
+    },
+    "w8c": {
+      "samplers_s": [
+        5.867,
+        5.775,
+        5.894,
+        5.786,
+        5.823,
+        5.839
+      ],
+      "median_s": 5.831,
+      "working_set_after_each_gib": [
+        3.94,
+        3.92,
+        3.94,
+        3.95,
+        3.98,
+        3.99
+      ],
+      "private_after_each_gib": [
+        5.26,
+        5.24,
+        5.24,
+        5.26,
+        5.3,
+        5.33
+      ],
+      "peak_working_set_process_gib": 4.88
+    },
+    "note": "one process per mode, six warm samplers each after the first; not an interleaved A/B"
+  },
+  "w8c_warm_profile_median": {
+    "sampler_median_ms": 5831.3,
+    "npu_stage_wall_ms": {
+      "air_attention": 1592.8,
+      "air_inner_runner": 1032.0,
+      "air_wrapper_host_residual": 560.0,
+      "qkv_chains": 949.2,
+      "mlp_proj_in": 600.5,
+      "mlp_proj_out": 480.9,
+      "attention_out": 460.8,
+      "total": 4088.8,
+      "kernel_sync": {
+        "mlp_proj_in": 513.1,
+        "mlp_proj_out": 378.0,
+        "attention_out": 353.0
+      }
+    },
+    "host_stage_wall_ms": {
+      "qkv_prepare": 298.2,
+      "layer_norm_modulation_quantize": 232.4,
+      "dequant_gated_residual": 199.1,
+      "adaln_linear_pair": 187.5,
+      "mlp_middle_dequant_gelu_quantize": 165.0,
+      "air_output_layout_quantize": 83.7,
+      "silu": 15.1,
+      "total": 1181.9
+    },
+    "other_ms": {
+      "block_overhead": 212.3,
+      "forward_preprocess": 72.7,
+      "forward_postprocess": 20.3,
+      "forward_unattributed": 99.4,
+      "sampler_outside_forwards": 136.2
+    },
+    "production_block_weights_rebuild_ms_per_forward": 23.4,
+    "int8_cache_ms_per_forward_same_gap": 0.7,
+    "dispatches": 896,
+    "npu_side_upper_bound_ms": {
+      "value": 3197.1,
+      "definition": "out/MLP kernel_sync + QKV chain runner calls + AIR runner calls; runner calls include their transfers",
+      "host_only_lower_bound_ms": 2634.1,
+      "host_only_lower_bound_share": 0.452
+    }
+  },
+  "source_archive": "w8-int8-cache.zip",
+  "source_archive_sha256": "af305a43bd65454e7a09b0670e89820e6f50c10f470ebec82bee46571a9de75e"
+}
