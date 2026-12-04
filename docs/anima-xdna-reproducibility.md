@@ -4666,13 +4666,49 @@ not times.
 **Limits.** One machine and one seed per case; parity is against the same
 experimental INT8/AIR profile, not a quality claim. Both installer paths used
 a locally supplied alpha.4 bundle because the `v0.2.0-alpha.4` release was
-not yet published, so the download and asset-digest check of that release
-are untested. Locally packed zip files are not byte-reproducible; the
+not yet published. The default download and asset-digest check were
+subsequently verified in the [publication check below](#alpha4-published-runtime-download-2026-12-04).
+Locally packed zip files are not byte-reproducible; the
 published asset's digest is authoritative.
 
 Compact hashes and results are in
 [`evidence/comfy-desktop-768-alpha4.json`](evidence/comfy-desktop-768-alpha4.json).
 Machine paths, logs, latents and images remain local and are not committed.
+
+## Alpha.4 published runtime download (2026-12-04)
+
+The [v0.2.0-alpha.4 prerelease](https://github.com/uppiy47g/anima-xdna-comfyui/releases/tag/v0.2.0-alpha.4)
+is published at commit `45c685344e976ce0755f29e692ec3b21a97aca22`,
+without merging the 768x768 pull request. It contains the runtime ZIP,
+the `0.2.0a4` wheel and the source distribution. The published runtime ZIP
+is the exact local bundle checked above, with SHA-256
+`091352057f1f458fe2881482bd76f19c83117a779c5f30ba277a753202e4ceb1`.
+GitHub's reported asset digest matches that hash.
+
+`tools/install_int8_runtime.ps1 -ComfyUIRoot <TEST_ROOT>` was run in
+Windows PowerShell 5.1 without `-BundlePath`, using isolated stub ComfyUI
+directories. This exercised the real public release lookup, download,
+archive digest check, per-file validation and installation:
+
+| Case | Result |
+|---|---|
+| Fresh default download | Exit 0; all 44 installed files match the published bundle; no backup |
+| Default-download rerun | Exit 0; all file contents and modification times unchanged; no backup |
+| Upgrade from alpha.3 | Exit 0; all 42 existing files and modification times unchanged; only the two `self2304` files added; no backup |
+
+The upgrade fixture was first installed with the previous installer and
+the alpha.3 local bundle, then upgraded with the new installer using its
+default download. `install_windows.ps1 -RuntimeProfile int8` delegates to
+this same runtime installer when `-RuntimeBundlePath` is omitted. The
+full one-shot installer was not rerun in this follow-up; its earlier
+local-bundle upgrade and generation checks are recorded above. The tag
+and updated checkout must be used until the pull request is merged;
+the old alpha.3 installer still pins the alpha.3 bundle.
+
+Published asset hashes and results are recorded under
+`published_download_verification` in
+[`evidence/comfy-desktop-768-alpha4.json`](evidence/comfy-desktop-768-alpha4.json).
+This follow-up checks distribution and installation, not image quality.
 
 ## Public verification ladder
 

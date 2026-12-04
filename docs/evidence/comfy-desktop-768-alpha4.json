@@ -212,14 +212,63 @@
     ],
     "timing_note": "about twice as slow as the Desktop instance, as in the 2026-11-23 record; cause not identified"
   },
+  "published_download_verification": {
+    "date": "2026-12-04",
+    "release_url": "https://github.com/uppiy47g/anima-xdna-comfyui/releases/tag/v0.2.0-alpha.4",
+    "target_commit": "45c685344e976ce0755f29e692ec3b21a97aca22",
+    "published_at": "2026-12-04T01:28:48Z",
+    "draft": false,
+    "prerelease": true,
+    "assets": [
+      {
+        "name": "anima-xdna-int8-runtime-0.2.0-alpha.4-win-x64.zip",
+        "size": 549582,
+        "digest": "sha256:091352057f1f458fe2881482bd76f19c83117a779c5f30ba277a753202e4ceb1"
+      },
+      {
+        "name": "anima_xdna_comfyui-0.2.0a4-py3-none-any.whl",
+        "size": 170565,
+        "digest": "sha256:7f998e47e83f2606e3263a910081b9e0a4b7858c2f21c8ac2c02ea3b65ebc186"
+      },
+      {
+        "name": "anima_xdna_comfyui-0.2.0a4.tar.gz",
+        "size": 6867566,
+        "digest": "sha256:4e8f8cd0bd620aa0b9926e0477a233dd9be3f9a075d48cc801907533cbfc5ea0"
+      }
+    ],
+    "runtime_installer": "tools/install_int8_runtime.ps1",
+    "bundle_override": false,
+    "fresh_install": {
+      "exit_code": 0,
+      "payload_files_verified": 44,
+      "backup_created": false
+    },
+    "rerun": {
+      "exit_code": 0,
+      "files_or_timestamps_changed": 0,
+      "backup_created": false
+    },
+    "alpha3_upgrade": {
+      "setup": "previous installer with the alpha.3 local bundle",
+      "exit_code": 0,
+      "payload_files_verified": 44,
+      "existing_files_or_timestamps_changed": 0,
+      "files_added": [
+        "xdna-runtime/air-attention-nq8pp/self2304/aie.elf",
+        "xdna-runtime/air-attention-nq8pp/self2304/manifest.json"
+      ],
+      "backup_created": false
+    }
+  },
   "harness_sha256": {
-    "run_prompts.py": "fd74c62048f83d107ee120c1a675cb2c9ab6ce025959ec0f02320f3399bd6220"
+    "run_prompts.py": "fd74c62048f83d107ee120c1a675cb2c9ab6ce025959ec0f02320f3399bd6220",
+    "verify_download.py": "398f2367818fe41421e8fed3ab912ee701bc40dd27438f9fe84323ac56f9e8a7"
   },
   "limitations": [
     "Single machine and one seed per case.",
     "Output parity is against the same experimental INT8/AIR profile, not a quality claim.",
     "The Comfy Desktop window was not used; the server reproduced the instance settings.",
-    "Both installer paths used a locally supplied alpha.4 bundle; the v0.2.0-alpha.4 release download and asset-digest check were not exercised.",
+    "The initial installer checks used a local alpha.4 bundle. The 2026-12-04 follow-up exercised the runtime installer's public release download and digest check on stub ComfyUI directories, not a full one-shot online installation.",
     "Server times include sampling, VAE decoding and image/latent saving.",
     "Local paths, logs, latents and images are not published."
   ]
