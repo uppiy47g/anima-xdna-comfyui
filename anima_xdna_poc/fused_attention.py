@@ -66,8 +66,12 @@ class FusedAttention:
             raise RuntimeError(f"Attention quantization rejected invalid/nonfinite input (code {code})")
         return values, scales
 
-    def prepare(self, accumulators, row_scales, weight_scales, query_weight, key_weight, rotary=None):
-        """Newly owned head-major BF16 outputs; INT32 inputs may borrow NPU BO storage."""
+    def prepare(self, accumulators, row_scales, weight_scales, query_weight, key_weight, rotary=None, out=None):
+        """Head-major BF16 Q/K/V; INT32 inputs may borrow NPU BO storage.
+
+        The outputs are newly owned unless ``out`` names three contiguous destinations
+        (such as AIR's resident buffers), which are overwritten in place and returned.
+        """
         for name, sequence in (("accumulators", accumulators), ("row_scales", row_scales),
                                ("weight_scales", weight_scales)):
             if not isinstance(sequence, (tuple, list)) or len(sequence) != 3:
@@ -90,7 +94,17 @@ class FusedAttention:
             cosine, sine = rotary
             for name, part in (("cosine", cosine), ("sine", sine)):
                 FusedQK._tensor(part, (1024, 128), torch.float32, name)
-        outputs = tuple(torch.empty(16, rows, 128, dtype=torch.bfloat16) for rows in (1024, keys, keys))
+        shapes = tuple((16, rows, 128) for rows in (1024, keys, keys))
+        if out is None:
+            outputs = tuple(torch.empty(shape, dtype=torch.bfloat16) for shape in shapes)
+        else:
+            if not isinstance(out, (tuple, list)) or len(out) != 3:
+                raise ValueError("out requires exactly three tensors")
+            for name, tensor, shape in zip(("query", "key", "value"), out, shapes):
+                FusedQK._tensor(tensor, shape, torch.bfloat16, f"out {name}")
+            if len({tensor.data_ptr() for tensor in out}) != 3:
+                raise ValueError("out tensors must not share storage")
+            outputs = tuple(out)
         code = self.prepare_function(
             *(x.data_ptr() for x in (*accumulators, *row_scales, *weight_scales, query_weight, key_weight)),
             cosine.data_ptr() if cosine is not None else None,

@@ -851,6 +851,44 @@ class PackedWeightCacheTests(unittest.TestCase):
             rebuilt.close()
             self.assertFalse(rebuilt_status.hit)
 
+    def test_block_weights_are_memoized_until_the_manifest_or_mapping_changes(self):
+        config = _tiny_block_config()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            checkpoint = root / "model.safetensors"
+            _save_blocks(checkpoint, config)
+            cache = PackedWeightCache(checkpoint, config, 0, 1, root / "cache")
+            cache.open()
+            source = load_block_weights(checkpoint, config)
+            weights = cache.block_weights(0)
+
+            self.assertIs(cache.block_weights(0), weights)
+            for name in LINEAR_SHAPES:
+                self.assertTrue(weights[name].is_meta)
+                self.assertEqual(weights[name].shape, source[name].shape)
+            for name in NORM_SHAPES:
+                self.assertTrue(torch.equal(weights[name], source[name]))
+
+            # A replaced tensor list rebuilds the index; duplicate ids keep the first record.
+            tensors = cache.manifest["tensors"]
+            original = cache._record("0:attn1.to_q.weight:k0")
+            cache.manifest["tensors"] = tensors + [dict(original, source_shape=[1, 1])]
+            rebuilt = cache.block_weights(0)
+            self.assertIsNot(rebuilt, weights)
+            self.assertIs(cache._record("0:attn1.to_q.weight:k0"), original)
+            self.assertEqual(rebuilt["attn1.to_q.weight"].shape, source["attn1.to_q.weight"].shape)
+            with self.assertRaisesRegex(UnsupportedTensor, "not found"):
+                cache._record("0:missing:k0")
+
+            cache.manifest["tensors"] = tensors
+            weights = cache.block_weights(0)
+            cache.release_mapping()
+            remapped = cache.block_weights(0)
+            self.assertIsNot(remapped, weights)
+            for name in NORM_SHAPES:
+                self.assertTrue(torch.equal(remapped[name], weights[name]))
+            cache.close()
+
     def test_released_mapping_remaps_lazily_and_rechecks_identity(self):
         config = _tiny_block_config()
         with tempfile.TemporaryDirectory() as directory:

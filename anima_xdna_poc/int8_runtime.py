@@ -5,7 +5,7 @@ the end-to-end harness. It is installed only when the explicit profile
 environment variable is set; unsupported artifacts or boundaries fail loudly.
 """
 
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 import hashlib
 import json
 from pathlib import Path
@@ -49,6 +49,8 @@ IO_MODES = {PROFILE}
 # Tiled (768x768 and 1024x1024) blocks hide host work behind the NPU; the sequential path stays the reference.
 OVERLAP_ENV = "ANIMA_XDNA_INT8_OVERLAP"
 OVERLAP_DEFAULT = "1"
+# Distinct embedded timesteps whose AdaLN modulations stay cached (about 1 MB each at 28 blocks).
+ADALN_CACHE_TIMESTEPS = 32
 
 def quant_rows(tensor):
     value = tensor.float()
@@ -215,6 +217,7 @@ class OptimizedInt8Runtime:
         self.qkv_runners = {}
         self.attention_scales = {}
         self.attention_weights = {}
+        self.adaln_cache = OrderedDict()
         self.verify_qk = False
         self.verify_attention = True
         self.overlap = os.environ.get(OVERLAP_ENV, OVERLAP_DEFAULT) == "1"
@@ -233,6 +236,7 @@ class OptimizedInt8Runtime:
         self.qkv_runners.clear()
         self.attention_weights.clear()
         self.attention_scales.clear()
+        self.adaln_cache.clear()
 
     def reset(self):
         self.stages = defaultdict(lambda: defaultdict(float))
@@ -372,14 +376,42 @@ class OptimizedInt8Runtime:
             scales[start:end].copy_(tile_scales)
         return values, scales
 
+    def adaln_modulation(self, execution, prefix, embedded):
+        """SiLU + AdaLN GEMV pair, reused for a bit-identical ``embedded`` timestep.
+
+        The result depends only on ``embedded`` and this block's effective AdaLN weights,
+        which the packed cache key identifies, so a repeated timestep (a later generation
+        on the same schedule) returns the tensor computed before. Callers never mutate it.
+        """
+        pair_names = (prefix + ".linear_1.weight", prefix + ".linear_2.weight")
+
+        def compute():
+            activated = execution.host(prefix + ".silu", lambda: F.silu(embedded))
+            return execution.host(
+                prefix + ".adaln_linear_pair", lambda: execution.adaln_runner(activated, pair_names))
+
+        index, cache = self.current if self.current is not None else (None, None)
+        if cache is None or index is None:
+            return compute()
+        key = (cache.manifest["cache_key"], embedded.dtype, tuple(embedded.shape),
+               embedded.detach().contiguous().view(torch.uint8).numpy().tobytes())
+        entries = self.adaln_cache.get(key)
+        if entries is None:
+            entries = self.adaln_cache[key] = {}
+            while len(self.adaln_cache) > ADALN_CACHE_TIMESTEPS:
+                self.adaln_cache.popitem(last=False)
+        else:
+            self.adaln_cache.move_to_end(key)
+        modulation = entries.get((index, prefix))
+        if modulation is None:
+            modulation = entries[(index, prefix)] = compute()
+        return modulation
+
     def entry(self, execution, hidden, embedded, temb, prefix="norm3"):
         """Fuse modulation and quantization; LayerNorm and the GEMV pair stay unchanged."""
         if execution.adaln_runner is None:
             raise ValueError("int8-io requires host AdaLN (ANIMA_XDNA_ADALN_DEVICE=host)")
-        activated = execution.host(prefix + ".silu", lambda: F.silu(embedded))
-        pair_names = (prefix + ".linear_1.weight", prefix + ".linear_2.weight")
-        modulation = execution.host(
-            prefix + ".adaln_linear_pair", lambda: execution.adaln_runner(activated, pair_names))
+        modulation = self.adaln_modulation(execution, prefix, embedded)
 
         def normalize():
             combined = modulation + temb
@@ -500,6 +532,30 @@ class OptimizedInt8Runtime:
 
     def attention_qkv(self, execution, prefix, hidden, context):
         return self.attention_qkv_start(execution, prefix, hidden, context)()
+
+    def attention_air(self, execution, prefix, hidden, context, rotary, weights):
+        """One 1024-row attention call with Q/K/V prepared straight into AIR's resident buffers.
+
+        prepare() rejects nonfinite Q/K/V and the head-major quantization rejects nonfinite
+        AIR output, so AIRAttention.run's finiteness passes and staging copies are skipped.
+        The returned output aliases a resident slot until this runner's next launch.
+        """
+        accumulators, row_scales, weight_scales = self.attention_qkv(execution, prefix, hidden, context)
+        keys = accumulators[1].shape[0]
+        air = execution.attention_runner.runner_for(hidden.values.shape[0], keys)
+        queries, key, value = air.resident(1)
+        prepared = execution.host(
+            prefix + ".qkv_prepare",
+            lambda: self.attention_host.prepare(
+                accumulators, row_scales, weight_scales, *weights, rotary, out=(queries[0], key, value)),
+        )
+        if self.verify_attention:
+            expected = prepare_reference(accumulators, row_scales, weight_scales, *weights, rotary)
+            self.check_boundary(prefix + ".prepare", prepared, expected)
+        started = time.perf_counter()
+        output = self.timed(prefix + ".air_runner_ms", lambda: air.finish(air.start(0, 0, True)))
+        self.air_metric(execution, prefix, (time.perf_counter() - started) * 1000, 1, keys)
+        return output
 
     def attention_out_start(self, prefix, activation, slot=None):
         """Launch the INT8 output projection; finish() returns (AttentionAccumulator, profile)."""
@@ -919,14 +975,7 @@ class OptimizedInt8Runtime:
                 raise ValueError("Fused QK experiment requires unmasked AIR attention; no fallback")
             weights = (execution.weights[prefix + ".norm_q.weight"], execution.weights[prefix + ".norm_k.weight"])
             if runtime.mode in FULL_ATTN_MODES:
-                accumulators, row_scales, weight_scales = runtime.attention_qkv(execution, prefix, hidden, context)
-                prepared = execution.host(
-                    prefix + ".qkv_prepare",
-                    lambda: runtime.attention_host.prepare(accumulators, row_scales, weight_scales, *weights, rotary),
-                )
-                if runtime.verify_attention:
-                    expected = prepare_reference(accumulators, row_scales, weight_scales, *weights, rotary)
-                    runtime.check_boundary(prefix + ".prepare", prepared, expected)
+                output = runtime.attention_air(execution, prefix, hidden, context, rotary, weights)
             else:
                 query, key, value = execution.qkv(prefix, hidden, context)
                 prepared = execution.host(
@@ -939,16 +988,16 @@ class OptimizedInt8Runtime:
                         if not bitwise_equal(actual, reference):
                             raise AssertionError(f"{prefix} {name} fused preparation changed bits at block {runtime.current[0]}")
                     runtime.qk_verified_calls[prefix] += 1
-            started = time.perf_counter()
-            output = execution.attention_runner(*prepared)
-            wall = (time.perf_counter() - started) * 1000
-            h2d = sum(x.numel() for x in prepared) * 2
-            d2h = output.numel() * 2
-            execution.metrics.append(block.StageMetric(
-                prefix + ".air_attention", execution.runner_device, wall, 1,
-                4 * execution.config.num_heads * prepared[0].shape[1] * prepared[1].shape[1]
-                * execution.config.head_dim, h2d + d2h, h2d, d2h,
-            ))
+                started = time.perf_counter()
+                output = execution.attention_runner(*prepared)
+                wall = (time.perf_counter() - started) * 1000
+                h2d = sum(x.numel() for x in prepared) * 2
+                d2h = output.numel() * 2
+                execution.metrics.append(block.StageMetric(
+                    prefix + ".air_attention", execution.runner_device, wall, 1,
+                    4 * execution.config.num_heads * prepared[0].shape[1] * prepared[1].shape[1]
+                    * execution.config.head_dim, h2d + d2h, h2d, d2h,
+                ))
             if runtime.mode in ATTN_INT8_MODES:
                 attended = execution.host(
                     prefix + ".av_layout_quantize", lambda: runtime.attention_quantize_layout(prefix, output))
