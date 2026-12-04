@@ -133,9 +133,9 @@ equivalence claim.
 
 At 1024x1024 the profile runs its 512x512 INT8 kernels once per 1024-row tile
 and needs the AIR `self4096` artifact beside `self` and `cross` in the AIR
-directory. The alpha.3 runtime bundle installed by `install_int8_runtime.ps1`
-includes it; an installation from the alpha.2 bundle needs a `self4096`
-directory added to that AIR directory by hand. The
+directory. The alpha.3 and later runtime bundles installed by
+`install_int8_runtime.ps1` include it; an installation from the alpha.2 bundle
+needs a `self4096` directory added to that AIR directory by hand. The
 checked first prompt in a process runs sequentially, and later prompts overlap
 host work with NPU jobs, including AIR attention (bitwise identical results,
 about 18% faster warm sampling); set
@@ -143,8 +143,9 @@ about 18% faster warm sampling); set
 quality-equivalent to BF16 AIR (one fixed-seed decoded image: MAE 24.3/255).
 See the root README and the
 [reproducibility report](../docs/anima-xdna-reproducibility.md#air-attention-overlap-at-1024x1024-2026-11-17).
-768x768 works the same way with a `self2304` artifact, which neither runtime
-bundle includes; add it to the AIR directory by hand (see the
+768x768 works the same way with a `self2304` artifact, which the alpha.4
+runtime bundle includes; for an older installation, rerun
+`install_int8_runtime.ps1` from an updated checkout (see the
 [768x768 section](../docs/anima-xdna-reproducibility.md#anima-768x768-by-zero-padding-the-tail-tile-2026-12-01)).
 For an F16 or F32 source, matching is performed after the same explicit BF16
 normalization used by the XDNA packed cache. Raw source hashes and dtypes still

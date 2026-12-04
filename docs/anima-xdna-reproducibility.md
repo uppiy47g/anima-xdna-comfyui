@@ -34,7 +34,7 @@ This dated, non-exhaustive search is not an absolute novelty claim.
 | ComfyUI | `170594057a22673349ddf0a3d88624b7fa5865bb` |
 | Wrapper source | `737338d76bf2a7dcf9806aaba5d6d936499b95ab` |
 | Models | Anima Base v1.0, Turbo V1.1, and WAI Nova Anima Turbo LoRA Ver V1.0, BF16 transformer |
-| Shape | batch 1, latent `[1,16,1,64,64]`, 512×512, context `[1,512,1024]`; 1024×1024 (`[1,16,1,128,128]`) with baseline attention or, experimentally, AIR attention or the INT8 profile, see the 2026-11-16 and 2026-11-17 sections; 768×768 (`[1,16,1,96,96]`) on the same paths with a `self2304` AIR artifact, see the [2026-12-01 section](#anima-768x768-by-zero-padding-the-tail-tile-2026-12-01) |
+| Shape | batch 1, latent `[1,16,1,64,64]`, 512×512, context `[1,512,1024]`; 1024×1024 (`[1,16,1,128,128]`) with baseline attention or, experimentally, AIR attention or the INT8 profile, see the 2026-11-16 and 2026-11-17 sections; 768×768 (`[1,16,1,96,96]`) on the same paths with a `self2304` AIR artifact (in the runtime bundle since alpha.4), see the [2026-12-01 section](#anima-768x768-by-zero-padding-the-tail-tile-2026-12-01) |
 
 The exact structured measurements and artifact digests are in
 [`evidence/anima-xdna-validated.json`](evidence/anima-xdna-validated.json).
@@ -4117,7 +4117,8 @@ quality-equivalent to baseline attention.
 - **Runtime bundle.** The alpha.3 INT8 runtime bundle and its installer do
   not include `self2304`; add it to `xdna-runtime\air-attention-nq8pp\` by
   hand. The installer copies files individually and leaves an added
-  `self2304` in place.
+  `self2304` in place. The alpha.4 bundle and installer include it; see the
+  [alpha.4 record](#768x768-in-comfy-desktop-and-the-alpha4-runtime-bundle-2026-12-03).
 - **Existing installs.** Python must import the updated `anima_xdna_poc` and
   custom node; an older copy rejects 768×768 with an unsupported-shape error.
   This change does not modify an installed copy.
@@ -4591,6 +4592,87 @@ dispatches per variant; no statistical claim. A subtractive delta is the
 cost of one call with the others in place. Real-model inputs, the `self`
 and `cross` artifacts and the DPM level were not measured; end-to-end
 figures are projections, not measurements.
+
+## 768x768 in Comfy Desktop and the alpha.4 runtime bundle (2026-12-03)
+
+**Problem.** A 768×768 prompt failed in the existing Comfy Desktop instance.
+Its custom node was a copy from before the
+[768×768 change](#anima-768x768-by-zero-padding-the-tail-tile-2026-12-01)
+and rejected the latent `(1, 16, 1, 96, 96)` as unsupported, and its AIR
+directory had no `self2304` artifact, which no released runtime bundle
+contained.
+
+**Desktop instance.** The custom node was replaced with this branch's code,
+keeping the old copy as a backup, and `self2304` was added to the AIR
+directory. A server started with the instance's own Python environment,
+launch arguments (with a separate port, output directory and in-memory
+database), explicit `ANIMA_XDNA_*` variables and model paths then ran
+Anima Turbo V1.1 with Load Anima XDNA (Cache-backed), the INT8 profile and
+AIR attention, batch 1, Euler/simple and CFG 1, in one process:
+
+| Prompt | Steps | Server time | Latent and RGB |
+|---|---:|---:|---|
+| 768×768, reference seed, first prompt | 4 | 58.81 s | Identical to the 768×768 record |
+| 768×768, new seed | 6 | 25.16 s | Finite, 768×768×3 |
+| 1024×1024, reference seed | 4 | 27.77 s | Identical to the 1024×1024 records |
+
+The first prompt includes loading the models and runtime. The AIR warning
+named 2304 image tokens and the zero-padded last query tile. The Desktop
+window itself was not used for this check.
+
+**Runtime bundle.** `tools/package_int8_runtime.ps1` now packs, and
+`tools/install_int8_runtime.ps1` installs, `self2304`; the installer pins
+the `v0.2.0-alpha.4` release asset. A bundle packed locally from the
+Desktop instance's runtime lists 44 payload files in its manifest. 42 are
+byte-identical to the alpha.3 bundle; the two new files are
+`self2304\aie.elf` (554,608 bytes) and `self2304\manifest.json`
+(1,156 bytes), identical to the files used in the Desktop run above. The
+installer requires the bundle's file list to match its own list exactly, so
+each installer version accepts only its own bundle; the rejection of the
+alpha.3 bundle was checked below.
+
+**Installer checks.** `install_int8_runtime.ps1` ran on stub ComfyUI
+directories with the local alpha.4 bundle:
+
+| Case | Result |
+|---|---|
+| New installation | Exit 0; all 44 payload files with matching hashes; no backup |
+| Second run | Exit 0; nothing changed; no backup |
+| alpha.3 bundle with the new installer | Exit 1, "Bundle manifest does not contain exactly the required INT8 runtime files."; nothing installed |
+| alpha.3 installation by the previous installer, then the new installer | Exit 0; only `self2304` added; no backup |
+
+**One-shot upgrade.** The installation created by `install_windows.ps1
+-RuntimeProfile int8` in the
+[2026-11-23 record](#one-shot-windows-installer-validation-2026-11-23)
+(package `0.2.0a3`, alpha.3 bundle) was upgraded by rerunning the updated
+script with the same install root and `-RuntimeBundlePath` set to the local
+alpha.4 bundle. It exited with code 0 after 56 s, reused the ComfyUI
+checkout and virtual environment, installed package `0.2.0a4` and added
+`self2304` without creating a backup. The probe reported `npu2`, and the
+quick test loaded the configuration file. The installed node's Python files
+matched this branch. The installation's own `run-xdna.ps1`, with only the
+output directory added, then ran the same prompts:
+
+| Prompt | Steps | Server time | Latent and RGB |
+|---|---:|---:|---|
+| 768×768, reference seed, first prompt | 4 | 55.25 s | Identical to the 768×768 record |
+| 768×768, new seed | 6 | 55.73 s | Identical to the Desktop run |
+| 1024×1024, reference seed | 4 | 59.64 s | Identical to the 1024×1024 records |
+
+As in the 2026-11-23 record, this installation ran about twice as slowly as
+the Desktop instance, for a cause that was not identified; compare outputs,
+not times.
+
+**Limits.** One machine and one seed per case; parity is against the same
+experimental INT8/AIR profile, not a quality claim. Both installer paths used
+a locally supplied alpha.4 bundle because the `v0.2.0-alpha.4` release was
+not yet published, so the download and asset-digest check of that release
+are untested. Locally packed zip files are not byte-reproducible; the
+published asset's digest is authoritative.
+
+Compact hashes and results are in
+[`evidence/comfy-desktop-768-alpha4.json`](evidence/comfy-desktop-768-alpha4.json).
+Machine paths, logs, latents and images remain local and are not committed.
 
 ## Public verification ladder
 

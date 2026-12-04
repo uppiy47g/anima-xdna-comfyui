@@ -198,11 +198,11 @@ baseline attention, 33 with AIR attention and 24 with the INT8 profile.
 
 - **Artifacts.** Baseline attention needs nothing else. AIR attention and the
   experimental INT8 profile need a `self2304` AIR artifact beside `self` and
-  `cross`, because AIR keys cannot be padded. The alpha.3 runtime bundle does
-  not include it: build it as described in
-  [AIR attention at 768x768](anima_xdna_poc/README.md#air-attention-at-768x768)
-  and add it by hand. Without it a 768×768 prompt stops with an explicit
-  error.
+  `cross`, because AIR keys cannot be padded. The alpha.4 runtime bundle, and
+  therefore the one-shot installer's INT8 profile, includes it. For an AIR
+  directory set up by hand, build it as described in
+  [AIR attention at 768x768](anima_xdna_poc/README.md#air-attention-at-768x768).
+  Without it a 768×768 prompt stops with an explicit error.
 - **Speed.** On the test machine, running on battery power and slower than
   for the other figures in this README, a 4-step, CFG 1 Turbo V1.1 prompt
   sampled in 192.5 s with baseline attention, 76–83 s with AIR BF16, and
@@ -263,8 +263,8 @@ Details, limits and the single-machine caveats are in the reproducibility
 report: [host/NPU overlap](docs/anima-xdna-reproducibility.md#int8-at-1024x1024-with-hostnpu-overlap-2026-11-17)
 and [AIR attention overlap](docs/anima-xdna-reproducibility.md#air-attention-overlap-at-1024x1024-2026-11-17).
 
-The profile runs 768×768 the same way, with a `self2304` artifact that the
-runtime bundle does not include; see [768×768 output](#768768-output).
+The profile runs 768×768 the same way, with the `self2304` artifact from the
+alpha.4 runtime bundle; see [768×768 output](#768768-output).
 
 #### Faster Base v1.0 sampling at 1024x1024
 
@@ -390,7 +390,10 @@ is optional and writes an `extra_model_paths.yaml` for a directory containing
 downloaded. `-RuntimeBundlePath` uses a local copy of the release bundle,
 `-XrtSdkDirectory` an existing XRT SDK, and `-NumThreads` overrides the
 10 host threads. Rerunning into the same directory reuses its ComfyUI checkout
-and virtual environment.
+and virtual environment. To update an existing installation, for example for
+768×768 output, update this checkout and rerun the installer with the same
+`-RuntimeProfile` and `-InstallRoot`: it copies the updated custom node and
+adds the new runtime bundle files, backing up any file it replaces.
 
 The installer probes the NPU, requires target `npu2` and runtime `xrt`, and
 loads ComfyUI with the node once (`--quick-test-for-ci`). It writes:
@@ -519,9 +522,9 @@ installation, first install the custom node and the ABI-matched Windows XRT,
 `pyxrt`, Triton-XDNA/MLIR/LLVM-AIE dependencies as described above. The
 profile bundle does not install ComfyUI, Python, the AMD driver/XRT stack,
 model weights, or the Python dependencies. It supplies the fixed-shape
-INT8/AIR artifacts, including the `self4096` AIR artifact for 1024x1024, the
-four prebuilt host-kernel DLLs, and the profile launcher. It does not include
-the `self2304` AIR artifact for 768x768; see [768×768 output](#768768-output).
+INT8/AIR artifacts, including the `self2304` and `self4096` AIR artifacts
+for 768x768 and 1024x1024, the four prebuilt host-kernel DLLs, and the
+profile launcher.
 
 Stop ComfyUI, open PowerShell in the custom-node checkout, and run:
 
@@ -530,7 +533,7 @@ Stop ComfyUI, open PowerShell in the custom-node checkout, and run:
 ```
 
 The installer downloads the version-pinned bundle from the
-[GitHub prerelease](https://github.com/uppiy47g/anima-xdna-comfyui/releases/tag/v0.2.0-alpha.3),
+[GitHub prerelease](https://github.com/uppiy47g/anima-xdna-comfyui/releases/tag/v0.2.0-alpha.4),
 checks its GitHub SHA-256 digest and every payload file, then installs the
 runtime under `<COMFYUI_ROOT>\xdna-runtime`, copies the DLLs into this node,
 and places `run-xdna-int8.ps1` beside the existing `run-xdna.ps1`. Replaced

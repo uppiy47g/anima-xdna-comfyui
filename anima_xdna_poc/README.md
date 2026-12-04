@@ -653,8 +653,8 @@ The generator records an absolute `elf_path` in `manifest.json`. When you
 copy the directory elsewhere, set it to `aie.elf` (it then resolves beside
 the manifest) and keep the file UTF-8 without BOM. The experimental INT8
 profile reuses `self2304` at 768x768 and pads its 256-row tail tile the
-same way. Neither runtime bundle includes `self2304`; add it to the AIR
-directory by hand. AIR is not control-equivalent at 768x768 either (one
+same way. The alpha.4 runtime bundle includes `self2304`; for another AIR
+directory, build it as above. AIR is not control-equivalent at 768x768 either (one
 fixed-seed decoded image: MAE 16.9/255 against baseline attention); see the
 [768x768 section](../docs/anima-xdna-reproducibility.md#anima-768x768-by-zero-padding-the-tail-tile-2026-12-01).
 
