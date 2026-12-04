@@ -1,0 +1,292 @@
+{
+  "experiment": "Time breakdown of one self4096 AIR attention dispatch (nq8pp, 16 heads x 1024 queries x 4096 keys) into K/V DMA and core compute, and of the core compute into its upstream microkernel phases: private rebuilds that drop work (DMA-only, compute-only, one phase skipped at a time), static bundle counts of the disassembled microkernels, and the upstream QK_PRETRANSPOSE and FUSED_MERGE options",
+  "date": "2026-12-03",
+  "repository_base": "5ed94c819787cc9263b9096d4d3a180cfe6d5477",
+  "deployed": false,
+  "harness_sha256": {
+    "build_variant.py": "43fa82c0cdc0b2e973f226936328698890f0afb5e206ca905cbc5357985207c1",
+    "bench.py": "c4735330b32de82417e394e1942784e534c9455d5e5c7915115c35d9a24baefd",
+    "static_cycles.py": "a002ab6be7c170f39a56c8272cd34a9f3f4964048567255cce93fb8c928dbdb2",
+    "analyze.py": "9693c040a0ec1be23c7df18fba828057d8e1c96474578c661143390f876ad881"
+  },
+  "harness_note": "private session scripts kept outside Git; build_variant.py with no options reproduces the repository generator's self4096 artifact (kernel 490249c8..., ELF ba53bb0f...)",
+  "config": {
+    "hardware": "AMD Ryzen AI 9 365, XDNA 2 (npu2, Strix); NPU power mode Default",
+    "xrt": "2.21.0",
+    "npu_driver": "32.0.20102.4480",
+    "npu_firmware": "1.1.2.64",
+    "python": "3.13.9",
+    "torch": "2.14.1+cpu",
+    "triton": "3.8.0",
+    "upstream_commit": "508ca731ef0384fd3729ac1688e0b5d9a0ef5efe",
+    "upstream_source_sha256": {
+      "attn_npu2.cc": "56397ccfb36f2a9326ecbd6d6face26610ce161e488327698abff03e097f12e7",
+      "zero.cc": "23cb847ed6bc1f3db6f0c8e05b1aa91a029e464d083ee1f09d2e4cf1f9110eba"
+    },
+    "kernel_compile": "Peano clang++ -O2 -std=c++20 --target=aie2p-none-unknown-elf -DBIT_WIDTH=8 -Dlqp=32 -Dlkp=64 -Ddk=128 -Ddk_full=128 -Ddv=128 -Ddv_full=128 -DAIE_API_EMULATE_BFLOAT16_MMUL_WITH_BFP16 -DROUND_CONV_EVEN, plus the variant's defines",
+    "aircc": "npu2 ELF, stack 4096, runtime loop tiling (1, 1), --omit-ping-pong-transform=all",
+    "schedule": "nq8pp: 8 query cores x 2 parallel heads (16 cores), kv_buffers 2, direct Q, column split"
+  },
+  "workload": {
+    "dispatch": {"heads": 16, "queries": 1024, "keys": 4096, "depth": 128},
+    "launch_iterations": 32,
+    "kv_streamed_per_dispatch_mib": 128,
+    "kv_note": "each launch iteration streams the K and V of its 2 heads (4 MiB) for its 256-query group",
+    "block": "one online-softmax step of a core: 32 queries x 64 keys (zero-fill G, G = Q K^T, softmax, rescale O, O += P V, row-sum update)",
+    "blocks_per_core_per_dispatch": 2048,
+    "macs_per_block": {"qk": 262144, "pv": 262144}
+  },
+  "bench": {
+    "method": "one artifact per process through MultiLaunchRunner on random normal BF16 Q/K/V; time per dispatch is xrt.run creation, set_arg, start and wait2 on resident buffer objects (no host syncs); output read back once after the timed launches",
+    "warmups": 5,
+    "runs": 31,
+    "input_seed": 7,
+    "rounds": 3,
+    "statistic": "mean of the three per-round medians; each round ran every variant of its set once, in the recorded order"
+  },
+  "variant_columns": ["name", "set", "mode", "defines", "qk_z", "skip", "kernel_sha256", "elf_sha256"],
+  "variants": [
+    ["base", "AB", "full", [], false, [], "490249c83ab26777aeed6b044c6f1bca521d10a307932cff9dc01f8b07530943", "ba53bb0f0242c3858bb1de0fbc67187b354c38b8326dff92363c0a893b563f5c"],
+    ["dma", "A", "dma_only", [], false, [], "24b29426b6629c142be5cd10112325c0eae4987a29deb82e09116eb704835bea", "db86f7d3f5387af04b38841cb5a5efaea7eacd936d5ae5d5845538ef1eeed00a"],
+    ["comp", "AB", "compute_only", [], false, [], "490249c83ab26777aeed6b044c6f1bca521d10a307932cff9dc01f8b07530943", "ca70300905a06a6a23045ca72a285ec23978db25ba78075a07116a1956c17dfe"],
+    ["pre", "A", "full", ["QK_PRETRANSPOSE"], false, [], "d93f17701b6c1e968f2b2ce3a8d66fd2b023bb25dad99cefef068f0dab3c41a0", "e39f4f463b8e3b2374cdfffc2b42023e2bcc45ab9ea31f4d638a108de0752d2e"],
+    ["fused", "AB", "full", ["QK_PRETRANSPOSE", "FUSED_MERGE"], true, [], "0a452e4f3eff3289606b7708dfbf5a6c742ef57e919f806fc1249c8d636f1dea", "ce5deeb82ce25f1ee7260b7068f966dd56b60a326772a0b7bfd48e7baf0a834f"],
+    ["f_comp", "B", "compute_only", ["QK_PRETRANSPOSE", "FUSED_MERGE"], true, [], "0a452e4f3eff3289606b7708dfbf5a6c742ef57e919f806fc1249c8d636f1dea", "2dbdba5bc571b9ab1c9c37056c0d2cd3230509e8eafb60ac8d96136b826bb10a"],
+    ["cs_zero_g", "A", "compute_only", [], false, ["zero_g"], "490249c83ab26777aeed6b044c6f1bca521d10a307932cff9dc01f8b07530943", "554dde2bfe207ae916568ef9dd999a773072c30aaac35592acc592f53371fda4"],
+    ["cs_qk", "A", "compute_only", [], false, ["qk"], "490249c83ab26777aeed6b044c6f1bca521d10a307932cff9dc01f8b07530943", "e23300b250b3e3ed4ea5e12638a9d82ba62b477a9f1552e6a8a347438a9792f9"],
+    ["cs_softmax", "A", "compute_only", [], false, ["softmax"], "490249c83ab26777aeed6b044c6f1bca521d10a307932cff9dc01f8b07530943", "ab79aa65ba03abfa09a3899c2c1e2a345aef7c897f8dfb32ad38eecf6a8218e8"],
+    ["cs_rescale", "A", "compute_only", [], false, ["rescale"], "490249c83ab26777aeed6b044c6f1bca521d10a307932cff9dc01f8b07530943", "55ca93f81474169d034ae5dc26844e3c6fde59ec70a873382dfa5363b3d8f73b"],
+    ["cs_pv", "A", "compute_only", [], false, ["pv"], "490249c83ab26777aeed6b044c6f1bca521d10a307932cff9dc01f8b07530943", "4ae6865b41736ed4e93a731c5b40bd585bf187428e66a4d17ed14ca3808f4437"],
+    ["cs_update", "A", "compute_only", [], false, ["update"], "490249c83ab26777aeed6b044c6f1bca521d10a307932cff9dc01f8b07530943", "864732d7029ce126f6ef09be43bc6f09f6081f358cf7ee17d457e5419fe72238"],
+    ["cs_normalise", "A", "compute_only", [], false, ["normalise"], "490249c83ab26777aeed6b044c6f1bca521d10a307932cff9dc01f8b07530943", "485c9ed7a14c4414d4000d2f603daf9f517cbcac1e107196e2430a06b1c82626"],
+    ["cs_all", "AB", "compute_only", [], false, ["zero_g", "qk", "softmax", "rescale", "pv", "update", "normalise"], "490249c83ab26777aeed6b044c6f1bca521d10a307932cff9dc01f8b07530943", "846af7a081a43fae2411fe4ee4a4a6379866fecac53c4cff5f06fef21c7bccb3"],
+    ["fcs_qk", "B", "compute_only", ["QK_PRETRANSPOSE", "FUSED_MERGE"], true, ["qk"], "0a452e4f3eff3289606b7708dfbf5a6c742ef57e919f806fc1249c8d636f1dea", "5e60d49da64ee007aaeb91f3446d298e4a98c80ce7ef4ab5a679379c983d5be9"],
+    ["fcs_softmax", "B", "compute_only", ["QK_PRETRANSPOSE", "FUSED_MERGE"], true, ["softmax"], "0a452e4f3eff3289606b7708dfbf5a6c742ef57e919f806fc1249c8d636f1dea", "43e77bac2b0b9578a01f7b207543824bc756aeae26513d77691ada084715c1a4"],
+    ["fcs_rescale", "B", "compute_only", ["QK_PRETRANSPOSE", "FUSED_MERGE"], true, ["rescale"], "0a452e4f3eff3289606b7708dfbf5a6c742ef57e919f806fc1249c8d636f1dea", "57ba12a20f8a7e926bbc410b81da33eab01e1a373445a8175a6120a78b9be373"],
+    ["fcs_pv", "B", "compute_only", ["QK_PRETRANSPOSE", "FUSED_MERGE"], true, ["pv"], "0a452e4f3eff3289606b7708dfbf5a6c742ef57e919f806fc1249c8d636f1dea", "31cb91391673c0de834a32b7a538e3934786962d6638e97ad16f63e8af59bf52"],
+    ["fcs_update", "B", "compute_only", ["QK_PRETRANSPOSE", "FUSED_MERGE"], true, ["update"], "0a452e4f3eff3289606b7708dfbf5a6c742ef57e919f806fc1249c8d636f1dea", "2fbda4579e412af49408317f5860f60488509c911961e4923f5e1f59c2234773"],
+    ["fcs_all", "build only", "compute_only", ["QK_PRETRANSPOSE", "FUSED_MERGE"], true, ["qk", "softmax", "rescale", "pv", "update", "normalise"], "0a452e4f3eff3289606b7708dfbf5a6c742ef57e919f806fc1249c8d636f1dea", "846af7a081a43fae2411fe4ee4a4a6379866fecac53c4cff5f06fef21c7bccb3"]
+  ],
+  "variant_notes": {
+    "dma_only": "cores receive every K and V block and read one element; no score or output computation (per-tile fills and the Q/O transfers remain)",
+    "compute_only": "one K and one V block per launch iteration, reused by all 64 blocks; all per-block computation runs",
+    "skip": "the listed calls are removed from the compute_only core loop; outputs are then meaningless",
+    "qk_z": "matmul_a_b_bf16_z writes G, so the per-block zero_fill_g_bf16 call is dropped",
+    "same_elf": "cs_all and fcs_all link to an identical ELF: with every per-block call removed only the identical per-tile fills remain",
+    "kernel_sha256": "490249c8... is the deployed self4096/self/cross kernel object; dma variants use the wrapper object 24b29426... that adds the touch helper"
+  },
+  "timing_columns": ["name", "round_1_median_ms", "round_2_median_ms", "round_3_median_ms", "mean_ms"],
+  "set_a_timing": [
+    ["base", 12.005, 11.894, 11.935, 11.945],
+    ["comp", 11.997, 12.107, 12.02, 12.041],
+    ["dma", 8.213, 8.21, 8.225, 8.216],
+    ["pre", 12.406, 12.471, 12.475, 12.451],
+    ["fused", 11.208, 11.309, 11.335, 11.284],
+    ["cs_zero_g", 11.346, 11.338, 11.303, 11.329],
+    ["cs_qk", 9.176, 9.194, 9.081, 9.15],
+    ["cs_softmax", 8.848, 8.904, 9.039, 8.93],
+    ["cs_rescale", 10.909, 10.86, 10.927, 10.898],
+    ["cs_pv", 9.525, 9.512, 9.577, 9.538],
+    ["cs_update", 11.967, 12.014, 11.947, 11.976],
+    ["cs_normalise", 12.036, 11.939, 12.083, 12.019],
+    ["cs_all", 1.323, 1.374, 1.369, 1.355]
+  ],
+  "set_a_round_order": [
+    ["base", "comp", "dma", "pre", "fused", "cs_zero_g", "cs_qk", "cs_softmax", "cs_rescale", "cs_pv", "cs_update", "cs_normalise", "cs_all"],
+    ["fused", "cs_zero_g", "cs_qk", "cs_softmax", "cs_rescale", "cs_pv", "cs_update", "cs_normalise", "cs_all", "base", "comp", "dma", "pre"],
+    ["cs_rescale", "cs_pv", "cs_update", "cs_normalise", "cs_all", "base", "comp", "dma", "pre", "fused", "cs_zero_g", "cs_qk", "cs_softmax"]
+  ],
+  "set_b_timing": [
+    ["base", 12.014, 11.936, 11.923, 11.958],
+    ["fused", 11.329, 11.301, 11.396, 11.342],
+    ["comp", 11.924, 11.957, 12.037, 11.973],
+    ["f_comp", 11.31, 11.327, 11.482, 11.373],
+    ["fcs_qk", 7.916, 7.914, 7.923, 7.918],
+    ["fcs_softmax", 8.765, 8.653, 8.601, 8.673],
+    ["fcs_rescale", 10.192, 10.18, 10.173, 10.182],
+    ["fcs_pv", 8.959, 8.845, 8.834, 8.879],
+    ["fcs_update", 11.215, 11.278, 11.219, 11.237],
+    ["cs_all", 1.325, 1.404, 1.353, 1.361]
+  ],
+  "set_b_round_order": [
+    ["base", "fused", "comp", "f_comp", "fcs_qk", "fcs_softmax", "fcs_rescale", "fcs_pv", "fcs_update", "cs_all"],
+    ["f_comp", "fcs_qk", "fcs_softmax", "fcs_rescale", "fcs_pv", "fcs_update", "cs_all", "base", "fused", "comp"],
+    ["fcs_rescale", "fcs_pv", "fcs_update", "cs_all", "base", "fused", "comp", "f_comp", "fcs_qk", "fcs_softmax"]
+  ],
+  "output_checks": {
+    "base": {
+      "output_sha256": ["10cc38bb37b6e2deedbd1007ab5a5505f8d6ed91f24571bd538a12b293de6a65"],
+      "bitwise_equal_to_base_output": true,
+      "processes": 6
+    },
+    "pre": {
+      "output_sha256": ["10cc38bb37b6e2deedbd1007ab5a5505f8d6ed91f24571bd538a12b293de6a65"],
+      "bitwise_equal_to_base_output": true,
+      "processes": 3
+    },
+    "fused": {
+      "output_sha256": ["10cc38bb37b6e2deedbd1007ab5a5505f8d6ed91f24571bd538a12b293de6a65"],
+      "bitwise_equal_to_base_output": true,
+      "processes": 6
+    }
+  },
+  "output_check_note": "the reference is the base artifact's output saved before the rounds; QK_PRETRANSPOSE and FUSED_MERGE gave bitwise-identical outputs on this input",
+  "dma_vs_compute": {
+    "base_ms": 11.945,
+    "dma_only_ms": 8.216,
+    "dma_only_pct_of_base": 68.8,
+    "compute_only_ms": 12.041,
+    "compute_only_pct_of_base": 100.8,
+    "dma_only_kv_rate_gb_s": 16.3,
+    "dma_only_rate_note": "128 MiB of K/V per dispatch over the dma-only time, which also includes the launch, Q/O transfers and per-tile fills",
+    "fixed_floor_ms": 1.355,
+    "fixed_floor_note": "cs_all: launch, Q in, O out, one K/V block per launch iteration and the per-tile fills",
+    "reading": "compute-bound: removing 63 of 64 K/V blocks leaves the time unchanged, while the K/V DMA alone takes 69% of it"
+  },
+  "phase_breakdown_base": {
+    "columns": [
+      "phase",
+      "functions",
+      "delta_ms",
+      "share_of_compute_pct",
+      "us_per_block",
+      "static_cycles_per_block",
+      "implied_clock_mhz"
+    ],
+    "rows": [
+      ["zero_g", "zero_fill_g_bf16", 0.712, 6.7, 0.348, 423, 1217],
+      ["qk", "matmul_a_b_bf16", 2.891, 27.1, 1.412, 1763, 1249],
+      ["softmax", "fused_softmax (inlined row max, exp_up_minus_u, copies) + exp_g_minus_u + sum_g", 3.111, 29.1, 1.519, 1797, 1183],
+      ["rescale", "mul_r_gp", 1.143, 10.7, 0.558, 572, 1025],
+      ["pv", "matmul_g_b_bf16", 2.504, 23.4, 1.222, 1500, 1227],
+      ["update", "accum_sp_r_s + vector_copy_32elems", 0.065, 0.6, 0.032, 27, null],
+      ["normalise", "div_gp_sp (once per query tile)", 0.022, 0.2, 0.011, null, null]
+    ],
+    "compute_ms": 10.686,
+    "sum_of_phases_ms": 10.448,
+    "unattributed_pct": 2.2
+  },
+  "phase_breakdown_fused": {
+    "columns": ["phase", "functions", "delta_ms", "share_of_compute_pct", "us_per_block"],
+    "rows": [
+      ["qk", "matmul_a_b_bf16_z (in-place K transpose, then a matmul that writes G; no zero-fill)", 3.455, 34.5, 1.687],
+      ["softmax", "fused_softmax with exp_sum_g (exp and row sums in one sweep)", 2.7, 27.0, 1.319],
+      ["rescale", "mul_r_gp", 1.191, 11.9, 0.582],
+      ["pv", "matmul_g_b_bf16", 2.494, 24.9, 1.218],
+      ["update", "accum_sp_r_s + vector_copy_32elems", 0.136, 1.4, 0.066]
+    ],
+    "compute_ms": 10.013,
+    "sum_of_phases_ms": 9.977,
+    "unattributed_pct": 0.4
+  },
+  "fused_options": {
+    "defines": ["QK_PRETRANSPOSE", "FUSED_MERGE"],
+    "qk_z": true,
+    "saving_ms_set_a_set_b": [0.616, 0.661],
+    "saving_pct_range": [5.2, 5.5],
+    "qk_pretranspose_alone_ms": 12.451,
+    "qk_pretranspose_alone_pct": 4.2,
+    "phase_changes_ms": {
+      "zero_fill_plus_qk": [3.603, 3.455],
+      "softmax": [3.111, 2.7]
+    },
+    "in_place_note": "QK_PRETRANSPOSE transposes each K block in place in the core buffer; this is safe here because every block's K is refilled by DMA before its QK call"
+  },
+  "static_analysis": {
+    "method": "llvm-objdump -d of the base kernel object (490249c8...); one listed line is one VLIW bundle, issued in one cycle without stalls; branches have five delay slots; executed bundles weighted by loop trip counts read from the listing and source",
+    "check": "matmul_a_b_bf16 and matmul_g_b_bf16 each execute 512 vmac.f per call = 262144 MACs",
+    "per_function": {
+      "zero_fill_g_bf16": {
+        "static_cycles_per_call": 423,
+        "nop_only_cycles": 193,
+        "executed_ops": {"vector_store": 63, "scalar_store_16": 32}
+      },
+      "matmul_a_b_bf16": {
+        "static_cycles_per_call": 1763,
+        "nop_only_cycles": 92,
+        "executed_ops": {
+          "vmac": 512,
+          "vmul": 256,
+          "vconv_bfp16": 512,
+          "vshuffle": 1024,
+          "vector_load": 1088,
+          "vector_store": 64
+        }
+      },
+      "fused_softmax": {
+        "static_cycles_per_call": 303,
+        "nop_only_cycles": 79,
+        "executed_ops": {"vmul": 2, "vshuffle": 8, "vexp2": 2, "vector_load": 74, "vector_store": 11}
+      },
+      "exp_g_minus_u": {
+        "static_cycles_per_call": 629,
+        "nop_only_cycles": 76,
+        "executed_ops": {"vmul": 128, "vshuffle": 14, "vexp2": 128, "vector_load": 121, "vector_store": 168}
+      },
+      "sum_g": {
+        "static_cycles_per_call": 865,
+        "nop_only_cycles": 149,
+        "executed_ops": {"vshuffle": 128, "vector_load": 64, "scalar_store_16": 32}
+      },
+      "mul_r_gp": {
+        "static_cycles_per_call": 572,
+        "nop_only_cycles": 218,
+        "executed_ops": {"vmul": 128, "vshuffle": 14, "vector_load": 129, "vector_store": 128}
+      },
+      "matmul_g_b_bf16": {
+        "static_cycles_per_call": 1500,
+        "nop_only_cycles": 92,
+        "executed_ops": {
+          "vmac": 512,
+          "vmul": 256,
+          "vconv_bfp16": 512,
+          "vshuffle": 512,
+          "vector_load": 1152,
+          "vector_store": 128
+        }
+      },
+      "accum_sp_r_s": {
+        "static_cycles_per_call": 18,
+        "nop_only_cycles": 10,
+        "executed_ops": {"vmul": 1, "vector_load": 3, "vector_store": 1}
+      },
+      "vector_copy_32elems": {
+        "static_cycles_per_call": 9,
+        "nop_only_cycles": 3,
+        "executed_ops": {"vector_load": 1, "vector_store": 1}
+      }
+    },
+    "static_cycles_per_block_total": 6082,
+    "measured_compute_us_per_block": 5.218,
+    "implied_clock_mhz_compute_total": 1166,
+    "mac_issue_share_pct": {"qk": 29.0, "pv": 34.1},
+    "clock_note": "static cycles are a lower bound, so the array clock is at least the highest implied clock; the amdxdna NPU4 table lists hclk levels 792, 1056, 1152, 1267, 1408, 1584 and 1800 MHz; the DPM level was not read",
+    "zero_fill_bound": "zero_vectorized in zero.cc loops while c + r < c_end, so the last full 32-element vector of the 2048-element G tile is written by 32 scalar 16-bit stores (each followed by six idle bundles); <= would write it with one vector store"
+  },
+  "core_timer_instrumentation": "builds that read the core timer (read_tm) timed out with ERT_CMD_STATE_TIMEOUT, including one reading it only at the start and end of each tile; the same marks with a software counter ran (12.80 ms) and matched the reference outside the record cells; per-phase timing therefore uses the subtractive builds",
+  "projection_recommended_setting": {
+    "setting": "Base v1.0, 1024x1024, 20 Euler steps with CFG 1 in steps 7-20: 26 chain evaluations, median sampling 149.089 s",
+    "self_dispatches_per_chain_evaluation": 112,
+    "self_kernel_s_per_chain_evaluation": 1.339,
+    "cross_kernel_s_per_chain_evaluation": 0.32,
+    "cross_source": "11.44 ms per four-dispatch call from the 2026-11-17 probe; not re-measured",
+    "chain_evaluation_s": [5.71, 5.76],
+    "chain_evaluation_source": "5.71-5.76 s per XDNA chain evaluation in eleven of the twelve runs of the 2026-12-01 CFG Override sweep",
+    "air_share_of_chain_evaluation_pct": [28.8, 29.1],
+    "self_kernel_s_per_image": 34.8,
+    "fused_saving_s_per_image": [1.79, 1.92],
+    "fused_saving_pct_of_sampling": [1.2, 1.3],
+    "compute_only_ceiling_ms_per_dispatch": 3.729,
+    "compute_only_ceiling_s_per_image": 10.9,
+    "compute_only_ceiling_pct_of_sampling": 7.3,
+    "note": "upper bounds: they assume every saved NPU millisecond shortens sampling, and the ceiling assumes infinitely fast core compute with unchanged data movement"
+  },
+  "verdict": "DMA changes alone would not speed up the self4096 kernel. The upstream QK_PRETRANSPOSE + FUSED_MERGE options with qk_z save 5.2-5.5% per dispatch with bitwise-identical output on this input. Any core-compute rewrite is capped at 31% per dispatch (about 7% of sampling time at the recommended setting) before the unchanged K/V DMA becomes the limit.",
+  "limits": [
+    "One machine, synthetic random inputs, three rounds of 31 launches per variant; no statistical claim.",
+    "Subtractive deltas measure what removing one call saves with the others in place; phases sum to 98% (base) and 99.6% (fused) of compute, so interactions are small but not zero.",
+    "The cross artifact (same kernel object, 512 keys) and real-model inputs were not measured.",
+    "The DPM level and array clock were not read; the implied clocks are inferences.",
+    "End-to-end figures are projections from kernel times; nothing was integrated into the runtime."
+  ]
+}

@@ -34,7 +34,7 @@ This dated, non-exhaustive search is not an absolute novelty claim.
 | ComfyUI | `170594057a22673349ddf0a3d88624b7fa5865bb` |
 | Wrapper source | `737338d76bf2a7dcf9806aaba5d6d936499b95ab` |
 | Models | Anima Base v1.0, Turbo V1.1, and WAI Nova Anima Turbo LoRA Ver V1.0, BF16 transformer |
-| Shape | batch 1, latent `[1,16,1,64,64]`, 512×512, context `[1,512,1024]`; 1024×1024 (`[1,16,1,128,128]`) with baseline attention or, experimentally, AIR attention or the INT8 profile, see the 2026-11-16 and 2026-11-17 sections |
+| Shape | batch 1, latent `[1,16,1,64,64]`, 512×512, context `[1,512,1024]`; 1024×1024 (`[1,16,1,128,128]`) with baseline attention or, experimentally, AIR attention or the INT8 profile, see the 2026-11-16 and 2026-11-17 sections; 768×768 (`[1,16,1,96,96]`) on the same paths with a `self2304` AIR artifact (in the runtime bundle since alpha.4), see the [2026-12-01 section](#anima-768x768-by-zero-padding-the-tail-tile-2026-12-01) |
 
 The exact structured measurements and artifact digests are in
 [`evidence/anima-xdna-validated.json`](evidence/anima-xdna-validated.json).
@@ -3921,6 +3921,795 @@ Compact hashes and settings are in
 [`evidence/one-shot-installer-validation.json`](evidence/one-shot-installer-validation.json).
 Machine paths, logs, latents and images remain local and are not committed.
 
+## Anima 768x768 by zero-padding the tail tile (2026-12-01)
+
+**Result.** The runtime now accepts a 768×768 latent (`[1,16,1,96,96]`,
+2304 image tokens) with baseline attention, with experimental AIR attention
+that has a new `self2304` artifact, and with the experimental INT8 profile
+that has the same artifact. In fresh ComfyUI processes (Turbo V1.1, four
+Euler/simple steps, CFG 1), warm INT8 sampling took **20.4 s**, against
+**31.7–32.1 s** for INT8 at 1024×1024 in the same session. AIR BF16 took
+76.2 s on its second prompt and baseline attention took 192.5 s on its only
+prompt. The 512×512 chain errors are exactly equal to the repository head,
+and the 1024×1024 INT8 latent is bitwise identical to the
+[earlier record](#int8-at-1024x1024-with-hostnpu-overlap-2026-11-17). This
+session ran on battery power and was slower than the earlier sections (see
+[Conditions](#conditions)). Evidence:
+[`evidence/anima-768-padded-tail.json`](evidence/anima-768-padded-tail.json).
+
+### Design
+
+2304 tokens are two full 1024-token tiles and a 256-token tail. Instead of
+compiling 256-row kernels, the runtime zero-pads the tail to a full tile and
+drops the padded part afterwards, so every kernel and resident weight of the
+512×512 path is reused:
+
+- **Rows.** A padded Linear or query row only adds an output row, which is
+  sliced off. The real rows are computed exactly as before.
+- **Reduction dimension.** Padding an inner dimension (the baseline AV
+  product over the last key tile) adds exact zero products.
+- **Columns.** Padded output columns (the baseline QK scores of the last key
+  tile) are sliced off before scale, mask and softmax, so the softmax sees
+  exactly the 2304 real keys.
+- **AIR keys.** The AIR kernel's online softmax runs over every compiled key,
+  so zero keys would receive probability mass. Keys therefore cannot be
+  padded: self-attention uses a dedicated `self2304` artifact (2304 keys,
+  36 key tiles of 64) from the existing generator. Its three 1024-query
+  dispatches share resident K/V, and the last one zero-pads its 256 real
+  queries and drops the 768 padded output rows. Cross-attention uses the
+  unchanged 512-key `cross` artifact.
+- **INT8.** The INT8 GEMMs and fused host kernels keep their 1024-row shape.
+  A tail activation is padded with zero values and unit scales, because the
+  fused kernels reject non-positive scales. The 256-row entry and exit use a
+  separately sized `FusedIO` instance, and the host/NPU overlap schedule is
+  unchanged.
+
+The padded tile does a full tile of Linear work for 256 real rows, so
+768×768 Linear time is about 3/4, not 9/16, of 1024×1024 (see the profile
+below). Dispatches per block:
+
+| Path | 768×768 | 1024×1024 |
+|---|---:|---:|
+| Baseline attention (chain) | 51 | 76 |
+| AIR BF16 (chain) | 33 | 44 |
+| INT8 profile (ComfyUI) | 24 | 32 |
+
+Other token counts are still rejected with explicit errors. The AIR warning
+names the resolution and says that the last query tile is zero-padded.
+
+### Conditions
+
+All measurements ran on the Ryzen AI 9 365 with 23.6 GiB of memory, on
+battery power with the Balanced power scheme, using production Python 3.13.9
+and PyTorch 2.14.1+cpu with 10 threads. The device was slower than in the
+earlier sections: the same one-block AIR stage profile at 4096 tokens took
+822.5 ms against 639.8 ms in the
+[AIR 4096-key section](#air-attention-at-4096-keys-for-1024x1024-2026-11-16),
+and warm INT8 1024×1024 sampling took 31.7–32.1 s against 21.2–22.7 s in the
+[AIR overlap section](#air-attention-overlap-at-1024x1024-2026-11-17).
+Compare the 768×768 times only with the same-session references below.
+
+### Hardware chain validation (Base v1.0, synthetic input)
+
+All runs use `--image-tokens 2304`, the deterministic synthetic seed-0 input
+and a verified weight-cache hit. Block ranges are end-exclusive, and all runs
+passed their gates:
+
+| Run | Dispatches | Cached runs | Worst block NRMS | Final NRMS | Gates (block/final) |
+|---|---:|---|---:|---:|---|
+| AIR, blocks 0-1 | 33 | 599.0 and 602.7 ms | 0.217% | 0.217% | 5% / 2% |
+| AIR, blocks 0-28 | 924 | 17.78 and 18.36 s | 1.859% (block 26) | 1.847% (block 27) | 5% / 2% |
+| Baseline attention, blocks 0-28 | 1,428 | 38.80 s (one run) | 1.736% (block 26) | 1.724% (block 27) | 5% / 5% |
+
+The largest absolute error is 0.328 for AIR at blocks 26 and 27, and 0.258
+and 0.266 for the baseline. The AIR runs are 2.11× (18.36 s) and 2.18×
+(17.78 s) faster than the baseline run. AIR blocks take 626.1–680.8 ms,
+baseline blocks 1,341–1,474 ms. The populate/validate step took 95.3 s and
+the CPU oracle 59.9 s (123.4 s and 59.6 s with baseline attention). Per
+28-block pass:
+
+| Counter | Baseline attention | AIR |
+|---|---:|---:|
+| H2D staging | 23.34 GB | 4.43 GB |
+| D2H staging | 41.57 GB | 11.10 GB |
+| Host operations | 5,853.9 ms | 1,511.4 ms |
+| Resident hits | 1,764 | 1,092 |
+
+AIR made no allocation; its host copy was 124.3 ms and its cache sync
+153.8 ms.
+
+**Stage profile.** One-block `--profile` AIR runs in stage wall milliseconds,
+at 2304 tokens and, as a same-session reference, at 4096 tokens:
+
+| Group | 2304 tokens | 4096 tokens |
+|---|---:|---:|
+| Self-attention, AIR | 48.8 (3 dispatches) | 105.1 (4) |
+| Cross-attention, AIR | 32.0 (3) | 31.2 (4) |
+| Linear and FFN, NPU | 469.8 (27) | 604.1 (36) |
+| Other host | 45.4 | 80.8 |
+| **Block wall** | 602.3 | 822.5 |
+
+The 4096-token NRMS was 0.19%, as in the earlier section.
+
+**512×512 regression.** The AIR chain at 1024 tokens (Base v1.0, synthetic
+input, blocks 0-4, both gates set to 1.0) ran twice from an export of the
+repository head `6150d6e529abc13e616c58f3f52ade48942378ed` and twice from the
+working tree. Every run took 11 dispatches per block (44 in total), and the
+per-block max_abs, mean_abs, RMS, reference RMS and NRMS were exactly equal
+in both pairs; the worst is block 3 with NRMS 0.8475% (max_abs 0.0547). The
+cached runs took 775.5 and 777.2 ms for the head and 749.5 and 748.3 ms for
+the working tree.
+
+### ComfyUI generation (Turbo V1.1)
+
+Each variant ran in a fresh standalone Python process that called the real
+ComfyUI 0.38.0 (`170594057a22`) nodes directly, not through the HTTP prompt
+executor: **Load Anima XDNA (Cache-backed)** with Turbo V1.1, the prompts of
+the earlier sections, `EmptyCosmosLatentVideo` 768×768 with length 1, seed
+700755787614899 for every prompt, four Euler/simple steps and CFG 1. INT8
+used `int8-attn-l1k64-nq8pp`, host AdaLN and the BF16 channels-last/clfix
+VAE; AIR BF16 and baseline attention used the default VAE decode. Every run
+passed with no observer error and no runtime error.
+
+| Variant | Loader | Sampling (run 0 / 1 / 2) | Decode | Dispatches per forward |
+|---|---:|---|---|---:|
+| INT8, 768×768 | 11.85 s | 48.02 / 20.40 / 20.44 s | 3.79 / 3.25 / 3.26 s | 672 |
+| INT8, 1024×1024 (reference) | 13.59 s | 76.11 / 32.09 / 31.66 s | 9.69 / 8.90 / 9.06 s | 896 |
+| AIR BF16, 768×768 | 15.39 s | 82.81 / 76.16 s | 12.12 / 11.05 s | 924 |
+| Baseline attention, 768×768 | 16.01 s | 192.52 s | 12.09 s | 1,428 |
+
+- Run 0 decode includes loading the VAE.
+- **INT8.** The three latents (`0e1759f1…`) and images are bitwise identical.
+  The first forward took 16.94 s (the checked sequential path) and warm
+  forwards 4.97–5.05 s. Per forward: 2,980,052,992 H2D and 9,160,359,936 D2H
+  staging bytes and 840 resident hits. In the second prompt, AIR
+  self-attention took 4.03 s and cross-attention 1.69 s (8.52 s and 2.21 s at
+  1024×1024), and 2.60 s of host work ran hidden behind NPU jobs (for
+  example 0.77 s of attn1 QKV preparation), so the host/NPU overlap schedule
+  is active on the tiled 768×768 path.
+- **INT8 1024×1024.** The latent `0107a682…` is bitwise identical to the
+  earlier record, so the change leaves the 4096-token INT8 path unchanged.
+- **AIR BF16.** Both latents (`6281c72c…`) are identical. The first forward
+  took 24.20 s and the last 18.89 s, with 4.43 GB H2D and 11.10 GB D2H
+  staging and 1,092 resident hits per forward.
+- **Baseline attention.** The first forward took 58.11 s and the last
+  44.53 s, with 23.34 GB H2D and 41.57 GB D2H staging and 1,764 resident hits
+  per forward.
+
+Memory during sampling (GiB, sampled every 0.1–0.2 s):
+
+| Metric | INT8 cold | INT8 warm | INT8 1024×1024 cold / warm | AIR BF16 | Baseline |
+|---|---:|---:|---:|---:|---:|
+| Peak working set | 10.48 | 9.63 | 11.72 / 10.34 | 11.45–11.93 | 12.52 |
+| Peak private bytes | 8.49 | 7.65 | 10.33 / 9.67 | 9.44–9.95 | 10.74 |
+| Minimum system available | 4.79 | 5.64 | 3.57 / 4.96 | 3.27–3.70 | 2.92 |
+
+The decode peaks were 12.21 GiB working set with 2.98 GiB available for AIR
+BF16 and 12.99 GiB with 2.50 GiB available for baseline attention.
+
+**Quality.** Over the decoded 768×768×3 8-bit RGB pixels of run 0 (NRMS
+relative to the reference image RMS):
+
+| Comparison | RGB MAE | RGB NRMS | PSNR | Identical pixels | Latent NRMS |
+|---|---:|---:|---:|---:|---:|
+| AIR BF16 vs baseline attention | 16.92/255 | 16.74% | 17.69 dB | 0.53% | 30.09% |
+| INT8 vs AIR BF16 | 21.78/255 | 20.61% | 15.89 dB | 0.50% | 39.14% |
+| INT8 vs baseline attention | 21.51/255 | 19.72% | 16.27 dB | not recorded | not recorded |
+
+For context, AIR against baseline attention was MAE 15.975/255 (latent NRMS
+29.035%) at 512×512 and 22.1/255 at 1024×1024, and INT8 against AIR BF16 was
+24.32/255 at 1024×1024; seeds and resolutions differ, so these are not
+directly comparable. A visual check of the three images found each coherent,
+with no tile seams or padding artifacts at the tile boundaries: the
+composition matches and details differ. Neither AIR nor INT8 is
+quality-equivalent to baseline attention.
+
+### Use
+
+- **Baseline attention.** Needs only the updated code.
+- **AIR BF16 and INT8.** Put `self2304\` (with `aie.elf` and
+  `manifest.json`) next to `self\` and `cross\` in the directory that
+  `ANIMA_XDNA_AIR_ATTENTION_DIR` names. A 768×768 prompt without it raises an
+  error when the runner opens; 512×512 and 1024×1024 do not need it. The
+  generator records an absolute `elf_path`. When you copy the artifact, set
+  it to `aie.elf`, as in the bundled manifests (a relative path resolves
+  beside the manifest), and keep the manifest UTF-8 without BOM.
+- **Runtime bundle.** The alpha.3 INT8 runtime bundle and its installer do
+  not include `self2304`; add it to `xdna-runtime\air-attention-nq8pp\` by
+  hand. The installer copies files individually and leaves an added
+  `self2304` in place. The alpha.4 bundle and installer include it; see the
+  [alpha.4 record](#768x768-in-comfy-desktop-and-the-alpha4-runtime-bundle-2026-12-03).
+- **Existing installs.** Python must import the updated `anima_xdna_poc` and
+  custom node; an older copy rejects 768×768 with an unsupported-shape error.
+  This change does not modify an installed copy.
+
+### Reproduction
+
+Set placeholders only in the current shell; do not commit paths or captures.
+`$compilerPython`, `$python`, `$repo`, `$airUpstream`, `$airDir`,
+`$checkpoint` and `$scratch` are as in the reproduction of the
+[AIR 4096-key section](#air-attention-at-4096-keys-for-1024x1024-2026-11-16):
+
+```powershell
+$env:XRT_DEV_DIR = "<XRT_SDK_DIR>"
+$env:TRITON_CACHE_DIR = "<TRITON_CACHE_DIR>"
+Set-Location $repo
+$chainMain = 'import sys; from anima_xdna_poc.cli import chain_main; sys.exit(chain_main(sys.argv[1:]))'
+
+# 1. Build self2304 (about 51 s).
+& $compilerPython -m examples.air_attention --keys 2304 --schedule nq8pp `
+  --parallel-heads 2 --source-dir $airUpstream --work-dir "$airDir\self2304"
+
+# 2. AIR chain: all 28 blocks, then one-block stage profiles at 2304 and 4096 tokens.
+$env:ANIMA_XDNA_AIR_ATTENTION_DIR = $airDir
+$env:ANIMA_XDNA_ATTENTION_BACKEND = 'air'
+& $python -c $chainMain $checkpoint --image-tokens 2304 --max-final-nrms 0.02
+foreach ($tokens in 2304, 4096) {
+  & $python -c $chainMain $checkpoint --image-tokens $tokens --start-block 0 `
+    --end-block 1 --max-final-nrms 0.02 --profile
+}
+
+# 3. Baseline-attention chain.
+$env:ANIMA_XDNA_ATTENTION_BACKEND = 'baseline'
+& $python -c $chainMain $checkpoint --image-tokens 2304 --runs 1
+
+# 4. 512x512 regression: the head export and the working tree, same arguments.
+git -C $repo archive --format=zip --output "$scratch\head.zip" 6150d6e529abc13e616c58f3f52ade48942378ed
+Expand-Archive "$scratch\head.zip" "$scratch\head"
+$regression = '--image-tokens', '1024', '--start-block', '0', '--end-block', '4',
+  '--warmups', '0', '--runs', '1', '--max-block-nrms', '1', '--max-final-nrms', '1'
+$env:ANIMA_XDNA_ATTENTION_BACKEND = 'air'
+foreach ($root in "$scratch\head", $repo) {
+  Set-Location $root
+  & $python -c $chainMain $checkpoint @regression
+}
+```
+
+Run the step 4 loop twice and compare the printed per-block errors. The
+ComfyUI runs used a private driver (`measure_768.py`, SHA-256
+`c795019608072c755fd126d6424ae0c6e0537b63fb879eb12d341de31efcaa1e`) that
+puts the working tree first on `sys.path`, sets the backend environment of
+each variant, calls the nodes above in one process per variant, saves each
+latent and PNG, and samples process and system memory on a background thread.
+The driver, its results and the images are not committed.
+
+### Limits
+
+- **Scope.** One machine, seed and prompt, on battery power; there is no
+  statistical claim. The baseline chain and the baseline ComfyUI prompt ran
+  once each.
+- **Inputs.** The chain used the synthetic input; there is no real captured
+  2304-token fixture.
+- **Not run at 768×768.** CFG > 1, Base in ComfyUI, LoRA, the HTTP/UI prompt
+  executor and Comfy Desktop.
+- **Schedule.** Only the `nq8pp` `self2304` artifact was built and tested.
+- **Cost of padding.** The tail tile spends a full tile of Linear and query
+  work on 256 real rows. Dedicated 256-row kernels were not attempted.
+
+## Base v1.0 at 1024x1024: 30, 24 and 20 Euler steps (2026-12-01)
+
+Reducing only the step count cut median warm **sampling** time by 20.0%
+at 24 steps and 33.0% at 20 steps versus the 30-step control. This is
+the cache-backed Base model at CFG 2 on XDNA 2, not the four-step Turbo
+workload. No runtime or workflow defaults changed.
+
+| Euler steps | XDNA chain evaluations per image | Median sampler (s) | Median VAE decode (s) |
+|---:|---:|---:|---:|
+| 30 | 60 | 341.41 | 5.77 |
+| 24 | 48 | 273.10 | 6.20 |
+| 20 | 40 | 228.84 | 5.99 |
+
+Use `LoadAnimaXDNACache` with the Base v1.0 checkpoint, `int8-attn-l1k64-nq8pp`,
+4096-key AIR self-attention and host/NPU overlap. Keep the two prompts in the
+[evidence JSON](evidence/base-1024-step-sweep.json), Qwen encoder/VAE,
+1024x1024 latent (batch 1), Euler/simple, CFG 2 and denoise 1 fixed. Do not
+apply CFG Override or sampler caching. In one standalone ComfyUI node process,
+run and decode a separate five-step warm-up first: the initial four wrapper
+forwards check INT8 boundaries without overlap. Then run all three step counts
+per seed in the order recorded in the JSON. Each measured sample had positive
+`attn1.air_hidden_host_ms` and two `chain_runs` per step.
+
+Medians use three seeds, one image per seed and setting. Sampling excludes
+model loading, text encoding, VAE decode and PNG saving. Every same-seed
+comparison was faster at fewer steps, but the 30-step controls ranged from
+320.48 to 342.37 s. The nine original PNGs are kept outside Git.
+
+**Quality.** The user compared the PNGs visually: against 30 steps, 24 and
+20 steps differ in fine detail but keep the basic quality, and 24 and 20
+steps could not be told apart. This is one viewer, three seeds and one
+prompt. Decoded 8-bit RGB differences between same-seed images, as ranges
+over the three seeds:
+
+| Same-seed pair | RGB MAE (/255) | PSNR (dB) |
+|---|---:|---:|
+| 30 vs 24 | 3.93–5.77 | 26.72–30.84 |
+| 30 vs 20 | 6.94–9.14 | 23.58–26.55 |
+| 24 vs 20 | 4.71–5.82 | 26.82–29.29 |
+
+By pixels, 30 vs 20 is the largest difference, but 24 vs 20 is about as
+large as 30 vs 24: pixel differences do not single out the pair the viewer
+found identical. They are recorded only as a scale for later comparisons.
+
+## Base v1.0 at 1024x1024: LazyCache at 20 Euler steps (2026-12-01)
+
+Applying ComfyUI's LazyCache node to the 20-step workload of the
+[step-count sweep](#base-v10-at-1024x1024-30-24-and-20-euler-steps-2026-12-01)
+cut median warm **sampling** time by 40.0%, 50.0% and 55.1% at reuse
+thresholds 0.1, 0.2 and 0.3 versus the 20-step control without LazyCache.
+A skipped step reuses the output change (denoised minus input) of the last
+evaluated step instead of running the model for either CFG branch, so time
+fell in proportion to the evaluated steps: 11.32–11.38 s per evaluated step
+in every run. The user rejected all three thresholds for quality, so
+LazyCache is not adopted. No runtime or workflow defaults changed.
+
+| LazyCache reuse threshold | Skipped of 20 steps, per seed | XDNA chain evaluations per image | Median sampler (s) | Median VAE decode (s) |
+|---|---:|---:|---:|---:|
+| none (control) | 0, 0, 0 | 40 | 227.27 | 5.82 |
+| 0.1 | 8, 8, 9 | 24, 24, 22 | 136.29 | 5.86 |
+| 0.2 | 10, 10, 10 | 20 | 113.60 | 5.77 |
+| 0.3 | 11, 11, 11 | 18 | 102.05 | 5.82 |
+
+Keep everything from the step-count sweep at 20 steps (model, profile, AIR
+attention with overlap, prompts, latent, Euler/simple, CFG 2, denoise 1 and
+seeds; see the [evidence JSON](evidence/base-1024-lazycache-sweep.json))
+with two differences. Each LazyCache run applies the stock node from
+`comfy_extras/nodes_easycache.py` of ComfyUI 0.38.0 to a clone of the
+cache-backed MODEL with `start_percent` 0.15, `end_percent` 0.95 and
+`verbose` off; controls sample a plain clone. The separate warm-up is a full
+20-step control. Seeds and thresholds ran in the order recorded in the JSON.
+
+LazyCache acts only on steps whose sigma is at most its start sigma
+(0.944444) and above its end sigma (0.136364). With the shift-3 flow sigmas
+of the simple scheduler these are steps 5–19: in float32, step 4's sigma is
+one unit in the last place above the start sigma and step 20's equals the
+end sigma. Step 5 is always evaluated to relate output change to input
+change, so steps 6–19 are the candidates. For each candidate LazyCache adds
+an estimate of the relative output change since the last evaluated step to
+a running sum, skips the step while the sum stays below the threshold, and
+resets the sum when it evaluates a step; higher thresholds therefore skip
+more. Two extra predict-noise wrappers, registered outside and inside
+LazyCache's, recorded which steps reached the model. In every run the
+skipped steps lay in the window, each saved two `chain_runs` (both CFG
+branches), and LazyCache's log reported the same count.
+
+The three controls produced PNGs bit-identical to the 20-step images of the
+step-count sweep and sampled 0.5–0.7% faster than there (227.24–227.55 s
+versus 228.45–228.91 s). Medians use three seeds, one image per seed and
+setting. Sampling excludes model loading, text encoding, VAE decode and PNG
+saving. The twelve original PNGs are kept outside Git.
+
+**Quality.** The user compared the PNGs visually and accepted none of the
+thresholds: already at 0.1, outlines are blurred and the images look
+unfinished, a severe loss of quality. This is one viewer, three seeds and
+one prompt. Decoded 8-bit RGB differences from the same-seed control, as
+ranges over the three seeds:
+
+| LazyCache reuse threshold | RGB MAE vs control (/255) | PSNR vs control (dB) |
+|---|---:|---:|
+| 0.1 | 13.72–18.91 | 19.36–21.91 |
+| 0.2 | 17.88–21.43 | 18.36–19.90 |
+| 0.3 | 21.67–25.70 | 16.92–18.35 |
+
+Every LazyCache image departs further from its 20-step control than the
+20-step images departed from 30 steps (MAE 6.94–9.14 in the step-count
+sweep). This measures departure from the control, not quality. So far the
+accepted images were within MAE 9.14 of their reference and the rejected
+ones at least 13.72 away; with one viewer and one prompt, this is a scale,
+not a threshold.
+
+## Base v1.0 at 1024x1024: CFG 1 late in 20 Euler steps (2026-12-01)
+
+Running the last 6, 10 or 14 of the 20 steps of the
+[step-count sweep](#base-v10-at-1024x1024-30-24-and-20-euler-steps-2026-12-01)
+at CFG 1 instead of 2 cut median warm **sampling** time by 14.9%, 24.8% and
+34.8% versus the 20-step CFG 2 control. At CFG 1 ComfyUI evaluates only the
+positive prompt, so such a step runs one XDNA chain instead of two, and time
+followed the chain count: 5.71–5.76 s per chain evaluation in eleven of the
+twelve runs. In those steps the negative prompt has no effect and guidance
+toward the prompt is weaker. The user judged that all three keep the basic
+quality; only CFG 1 in the last 14 steps showed subtle changes. No runtime or
+workflow defaults changed.
+
+| Steps at CFG 1 | XDNA chain evaluations per image | Median sampler (s) | Median VAE decode (s) |
+|---|---:|---:|---:|
+| none (control) | 40 | 228.63 | 5.79 |
+| last 6 (15–20) | 34 | 194.53 | 5.69 |
+| last 10 (11–20) | 30 | 171.82 | 5.88 |
+| last 14 (7–20) | 26 | 149.09 | 5.85 |
+
+Keep everything from the step-count sweep at 20 steps (model, profile, AIR
+attention with overlap, prompts, latent, Euler/simple, CFG 2, denoise 1 and
+seeds; see the [evidence JSON](evidence/base-1024-cfg-override-sweep.json))
+with two differences. Each CFG 1 run applies the stock CFG Override node from
+`comfy_extras/nodes_custom_sampler.py` of ComfyUI 0.38.0 to a clone of the
+cache-backed MODEL with `cfg` 1.0, `end_percent` 1.0 and `start_percent`
+0.675, 0.475 or 0.275; controls sample a plain clone. The separate warm-up is
+a full 20-step control. Seeds and settings ran in the order recorded in the
+JSON.
+
+CFG Override replaces the sampler's CFG for each model call whose sigma lies
+between the sigmas of `end_percent` and `start_percent`; `end_percent` 1.0
+maps to sigma 0, so every step from the start onward is included. With the
+shift-3 flow sigmas of the simple scheduler, step k has the sigma of percent
+0.05(k−1). Each `start_percent` lies halfway between two steps, so float
+rounding cannot move a boundary step: 0.675 bounds sigma at 0.590909 and
+selects steps 15–20, 0.475 (0.768293) steps 11–20 and 0.275 (0.887755)
+steps 7–20. With CFG exactly 1 and `disable_cfg1_optimization` unset,
+ComfyUI's `sampling_function` drops the unconditional (negative-prompt)
+branch, so the model runs one latent instead of the two-way CFG batch. Two
+extra predict-noise wrappers, registered outside and inside CFG Override's,
+recorded each step's sigma, the CFG the guider used and the `chain_runs` it
+added: in every run the CFG 1 steps were exactly the intended ones and added
+one `chain_runs` each, every other step two.
+
+The three controls produced PNGs bit-identical to the 20-step images of the
+step-count sweep and to the LazyCache controls. The first measured run, seed
+700755787614899's control, took 221.04 s (5.53 s per chain evaluation):
+3.3–3.5% faster than the other two controls here and 2.7–3.4% faster than the
+six earlier 20-step controls (227.24–228.91 s); the cause was not identified.
+Its same-seed reductions are therefore smaller (12.2%, 22.3% and 32.7%) than
+for the other two seeds (14.6–15.0%, 24.5–25.0% and 34.8%). Medians use three
+seeds, one image per seed and setting. Sampling excludes model loading, text
+encoding, VAE decode and PNG saving. The twelve original PNGs are kept
+outside Git.
+
+**Quality.** The user compared the PNGs visually and judged that all three
+settings keep the basic quality. Only CFG 1 in the last 14 steps showed subtle
+changes, without breaking the image: in seed 20261201 a fine detail, whether
+the mouth is open or closed, changed. This is one viewer, three seeds and one
+prompt. Decoded 8-bit RGB differences from the same-seed control, as ranges
+over the three seeds:
+
+| Steps at CFG 1 | RGB MAE vs control (/255) | PSNR vs control (dB) |
+|---|---:|---:|
+| last 6 | 1.49–2.25 | 34.28–39.06 |
+| last 10 | 2.55–3.29 | 31.76–34.62 |
+| last 14 | 4.64–6.36 | 27.26–28.83 |
+
+All three stay closer to their control than the accepted 20-step images were
+to 30 steps (MAE 6.94–9.14) and far from the rejected LazyCache images (MAE
+13.72 and above). This measures departure from the control, not quality: the
+change the viewer noticed is in seed 20261201, whose last-14 image has the
+lowest MAE of the three seeds (4.64).
+
+## Base v1.0 at 1024x1024: first steps at 512x512 (2026-12-01)
+
+Running the first 4, 6 or 10 of the 20 steps of the recommended setting at
+512x512 and the rest at 1024x1024 cut warm **sampling** time by 24.9%, 30.6%
+and 41.9% against the 1024x1024 control of seed 700755787614899: an XDNA
+chain evaluation took 1.45–1.57 s at 512x512 instead of 5.29–5.77 s at
+1024x1024. The user rejected all three splits: the differences are extreme
+and every split shows a marked loss of quality. This two-stage method is not
+adopted, and the sweep was stopped at the user's request after six of its
+twelve measured runs. No runtime or workflow defaults changed.
+
+| Seed | Steps at 512x512 | XDNA chain evaluations at 512 / 1024 | Sampler (s) | 512x512 stage (s) | 1024x1024 stage (s) |
+|---|---|---:|---:|---:|---:|
+| 700755787614899 | none (control) | 0 / 26 | 142.22 | – | – |
+| 700755787614899 | 1–4 | 8 / 18 | 106.86 | 11.59 | 95.26 |
+| 700755787614899 | 1–6 | 12 / 14 | 98.68 | 18.54 | 80.13 |
+| 700755787614899 | 1–10 | 16 / 10 | 82.58 | 25.01 | 57.57 |
+| 424242 | 1–4 | 8 / 18 | 116.02 | 12.51 | 103.50 |
+| 424242 | 1–6 | 12 / 14 | 99.64 | 18.80 | 80.84 |
+
+Every run, control included, used the recommended setting from the
+[CFG Override sweep](#base-v10-at-1024x1024-cfg-1-late-in-20-euler-steps-2026-12-01):
+its model, profile, AIR attention with overlap, prompts, Euler/simple, CFG 2
+and 20 steps, with CFG Override (`cfg` 1.0, `start_percent` 0.275,
+`end_percent` 1.0) so that steps 7–20 run at CFG 1; see the
+[evidence JSON](evidence/base-1024-two-stage-sweep.json). The control is one
+`KSampler` at 1024x1024. A two-stage run chains three stock ComfyUI 0.38.0
+nodes: `KSamplerAdvanced` on an empty 512x512 latent with `start_at_step` 0,
+`end_at_step` k and no leftover noise, which returns step k's x0 estimate
+because ComfyUI then sets the final sigma to 0; `LatentUpscale` (bilinear,
+crop disabled, under 1 ms) to 1024x1024; and a second `KSamplerAdvanced` with
+the same seed from `start_at_step` k to the end. ComfyUI re-noises the
+upscaled latent with the seed's 1024x1024 noise at step k+1's sigma
+(0.923077, 0.875 or 0.75 for k 4, 6 or 10). Every run therefore makes the 20
+model calls of one sigma schedule with 26 chain evaluations; only the latent
+size of steps 1..k changes. Predict-noise wrappers confirmed each step's
+sigma, effective CFG, latent width and chain evaluations in every run. The
+separate warm-up was a two-stage run with k 6, so the 512x512 and 1024x1024
+AIR runners were both open, in one process, before the first measured run.
+Seeds and splits ran in the planned order recorded in the JSON until the
+stop. No measured run logged an error or warning, and AIR host/NPU overlap
+was active in each.
+
+The control produced a PNG bit-identical to the same-seed last-14 image of
+the CFG Override sweep, in 142.22 s instead of 148.69 s there. As with the
+first measured run of that sweep, the first two runs here were faster: 5.47
+and 5.29 s per 1024x1024 chain evaluation against 5.72–5.77 s in the later
+runs; the cause was not identified. Against the recommended setting's
+149.09 s median from the CFG Override sweep, the five two-stage runs took
+22.2–28.3% (k 4), 33.2–33.8% (k 6) and 44.6% (k 10) less sampling time.
+Sampling excludes model loading, text encoding, VAE decode and PNG saving.
+The six PNGs are kept outside Git.
+
+**Quality.** The user reviewed the images finished before the stop and
+rejected all three splits: the differences are extreme and every split shows
+a marked loss of quality. This is one viewer, two seeds and one prompt.
+Stage 1 starts from the seed's 512x512 noise, so the composition can differ
+from the 1024x1024 image by design. Decoded 8-bit RGB differences from the
+same-seed image of the recommended setting, taken from the CFG Override sweep
+because this sweep stopped before seed 424242's control:
+
+| Seed | Steps at 512x512 | RGB MAE vs reference (/255) | PSNR vs reference (dB) |
+|---|---|---:|---:|
+| 700755787614899 | 1–4 | 14.54 | 22.56 |
+| 700755787614899 | 1–6 | 22.54 | 18.87 |
+| 700755787614899 | 1–10 | 31.87 | 15.73 |
+| 424242 | 1–4 | 22.22 | 18.31 |
+| 424242 | 1–6 | 28.78 | 16.09 |
+
+The departure grows with k and starts at the level of the rejected LazyCache
+images (MAE 13.72 and above), well beyond the settings accepted so far (MAE
+9.14 and below). This measures departure from the reference, not quality.
+
+## AIR attention time breakdown: K/V DMA, softmax and matmul (2026-12-03)
+
+**Result.** One `self4096` dispatch (16 heads × 1024 queries × 4096 keys,
+11.95 ms) is limited by core compute, not by K/V DMA. In private rebuilds of
+the shipped kernel, streaming every K/V block without computing took 8.22 ms
+(69%), while computing every block on one reused K/V block per launch
+iteration took 12.04 ms, no less than the full kernel. Core compute
+(10.69 ms) splits into softmax 29%, the QK matmul 27%, the PV matmul 23%,
+output rescaling 11% and zeroing the score tile 7%; the two matmuls issue a
+MAC in only 29% and 34% of their cycles. Two upstream compile options,
+`QK_PRETRANSPOSE` and `FUSED_MERGE` with the zero-free QK matmul, cut a
+dispatch by 5.2–5.5% with bitwise-identical output on the test input. At the
+recommended setting that would save at most 1.8–1.9 s of 149 s sampling.
+Even infinitely fast core compute would save at most 31% of a dispatch,
+about 10.9 s (7.3%) per image, before the unchanged K/V DMA becomes the
+limit. Nothing was deployed; artifacts, runtime and defaults are unchanged.
+Evidence:
+[`evidence/air-attention-breakdown.json`](evidence/air-attention-breakdown.json).
+
+### Method
+
+A private harness kept outside Git (SHA-256 digests in the JSON) rebuilt
+`self4096` from the pinned upstream sources with the `nq8pp` settings of the
+repository generator; without options it reproduces the shipped kernel
+object (`490249c8…`) and ELF (`ba53bb0f…`). Each variant changes only the
+core loop or the compile defines:
+
+- `dma`: cores receive every K and V block and read one element of it; no
+  scores or outputs are computed.
+- `comp`: one K and one V block per launch iteration, reused by all 64 key
+  blocks; all per-block computation runs.
+- `cs_<phase>`: `comp` without one per-block call, so the output is
+  meaningless; `cs_all` drops every per-block call.
+- `pre` and `fused`: the full kernel with `QK_PRETRANSPOSE`, or with
+  `QK_PRETRANSPOSE`, `FUSED_MERGE` and `matmul_a_b_bf16_z`; `f_comp` and
+  `fcs_<phase>` are the `comp` and skip variants of `fused`.
+
+Each variant ran in its own process through Triton's `MultiLaunchRunner` on
+random BF16 inputs (seed 7): 5 warm-up and 31 timed dispatches on resident
+buffers, timing `xrt.run` creation, argument setting, start and `wait2`.
+Set A (13 variants) and set B (10 variants) each ran three rounds in rotated
+order; times are the mean of the three per-round medians. A dispatch runs
+2,048 blocks of 32 queries × 64 keys on each of its 16 cores.
+
+Builds that read the AIE core timer (`read_tm`) to time each phase did not
+finish (`ERT_CMD_STATE_TIMEOUT`), even when reading it only at the start and
+end of each tile. The same marks kept in a software counter ran (12.80 ms)
+and matched the reference outside the record cells, so phase times come
+from the subtractive builds instead.
+
+### Timing
+
+| Variant | Set A (ms) | Set B (ms) | Set A relative to `base` |
+|---|---:|---:|---:|
+| `base` (shipped kernel) | 11.945 | 11.958 | 100% |
+| `comp` (compute only) | 12.041 | 11.973 | 100.8% |
+| `dma` (K/V DMA only) | 8.216 | – | 68.8% |
+| `cs_all` (fixed floor) | 1.355 | 1.361 | 11.3% |
+| `pre` | 12.451 | – | 104.2% |
+| `fused` | 11.284 | 11.342 | 94.5% |
+
+`dma` streams the 128 MiB of K and V of a dispatch in 8.216 ms, about
+16.3 GB/s including the launch and the Q and output transfers.
+
+Removing one call from `comp` (set A) or `f_comp` (set B) gives the cost of
+each phase. Compute is `comp` minus `cs_all`: 10.686 ms, 97.8% of it covered
+by the phases; with the fused options 10.013 ms, 99.6% covered.
+
+| Phase | Upstream calls per block | ms per dispatch | Share of compute | Static cycles per block | Implied clock (MHz) | With fused options (ms) |
+|---|---|---:|---:|---:|---:|---:|
+| Zero score tile | `zero_fill_g_bf16` | 0.712 | 6.7% | 423 | 1217 | not called |
+| QK matmul | `matmul_a_b_bf16` | 2.891 | 27.1% | 1763 | 1249 | 3.455 incl. K transpose |
+| Softmax | `fused_softmax`, `exp_g_minus_u`, `sum_g` | 3.111 | 29.1% | 1797 | 1183 | 2.700 |
+| Rescale output | `mul_r_gp` | 1.143 | 10.7% | 572 | 1025 | 1.191 |
+| PV matmul | `matmul_g_b_bf16` | 2.504 | 23.4% | 1500 | 1227 | 2.494 |
+| Row-sum update | `accum_sp_r_s`, `vector_copy_32elems` | 0.065 | 0.6% | 27 | – | 0.136 |
+| Normalise (per tile) | `div_gp_sp` | 0.022 | 0.2% | – | – | not run |
+
+Static cycles count the VLIW bundles of the disassembled kernel object that
+one block executes, weighted by loop trip counts; without stalls each bundle
+takes one cycle. As a check, each matmul call executes 512 `vmac`, the
+262,144 MACs of its shape. The implied clock divides static cycles by the
+measured time per block. Stalls only add cycles, so the array clock is at
+least 1249 MHz; the nearest level of the amdxdna driver's NPU4 clock table
+is 1267 MHz. The DPM level was not read. Over all phases, 6,082 static
+cycles against 5.218 microseconds of measured compute per block imply
+1166 MHz.
+
+### Where the cycles go
+
+- **Matmuls.** The kernel is compiled with
+  `AIE_API_EMULATE_BFLOAT16_MMUL_WITH_BFP16`. Besides its 512 `vmac`, each
+  matmul call converts its BF16 operands with 512 `vconv.bfp16ebs8` and runs
+  256 `vmul` and 1024 (QK) or 512 (PV) `vshuffle`, so only 29% (QK) and 34%
+  (PV) of its static cycles issue a MAC. The conversion runs inside every
+  call, so the same Q tile is converted again for each of its 64 key blocks.
+- **Softmax.** `exp_g_minus_u` (629 cycles) runs eight iterations of a
+  76-bundle loop body that is not software-pipelined and has about 12 spill
+  stores per iteration. `sum_g` (865 cycles) reduces each of the 32 rows
+  horizontally and stores each sum as a 16-bit scalar. `fused_softmax`
+  itself takes 303 cycles.
+- **Zeroing.** `zero_vectorized` in the upstream `zero.cc` loops while
+  `c + r < c_end`, so the last full 32-element vector of the 2,048-element
+  score tile falls to its scalar tail: 32 16-bit stores, each followed by
+  six idle bundles, 224 of the call's 423 cycles. `neg_inf_vectorized` has
+  the same bound.
+- **Rescale.** `mul_r_gp` is 572 straight-line bundles, 218 of them without
+  an operation, and its measured time implies the lowest clock of all
+  phases (1025 MHz): it loses the most cycles to stalls or call overhead.
+
+### Fused options
+
+`QK_PRETRANSPOSE` alone made a dispatch 4.2% slower. With `FUSED_MERGE` and
+`matmul_a_b_bf16_z` added, the QK phase including the K transpose took
+3.455 ms (set B) against 3.603 ms for zeroing plus the QK matmul (set A),
+and softmax, now one `exp_sum_g` sweep for the exponentials and row sums,
+took 2.700 ms instead of 3.111 ms; the other phases changed by less than
+0.08 ms. The whole dispatch was 0.62–0.66 ms (5.2–5.5%) faster in both sets.
+The outputs of `pre` (3 processes) and `fused` (6) were bitwise identical
+to that of the shipped kernel. `QK_PRETRANSPOSE` transposes each K block in
+place in the core buffer, which is safe here only because DMA refills K
+before every block. Using the options would need new `self4096`, `self` and
+`cross` artifacts, which today share one kernel object, and the chain and
+ComfyUI validation of the
+[4096-key section](#air-attention-at-4096-keys-for-1024x1024-2026-11-16);
+`self` and `cross` were not measured.
+
+### Projection to the recommended setting
+
+At the
+[recommended setting](#base-v10-at-1024x1024-cfg-1-late-in-20-euler-steps-2026-12-01)
+(26 chain evaluations, 149.09 s median sampling), each chain evaluation runs
+112 `self4096` dispatches (about 1.34 s) and 28 cross-attention calls
+(0.32 s, from the [2026-11-17 probe](#where-air-time-went)): about 29% of
+its 5.71–5.76 s. Upper bounds per image, assuming that every millisecond
+saved on the NPU shortens sampling:
+
+| Change | ms per dispatch | s per image | Share of sampling |
+|---|---:|---:|---:|
+| Fused options, `self4096` only | 0.62–0.66 | 1.79–1.92 | 1.2–1.3% |
+| Infinitely fast core compute, data movement unchanged | 3.73 | 10.9 | 7.3% |
+
+**Limits.** One machine, synthetic random inputs and three rounds of 31
+dispatches per variant; no statistical claim. A subtractive delta is the
+cost of one call with the others in place. Real-model inputs, the `self`
+and `cross` artifacts and the DPM level were not measured; end-to-end
+figures are projections, not measurements.
+
+## 768x768 in Comfy Desktop and the alpha.4 runtime bundle (2026-12-03)
+
+**Problem.** A 768×768 prompt failed in the existing Comfy Desktop instance.
+Its custom node was a copy from before the
+[768×768 change](#anima-768x768-by-zero-padding-the-tail-tile-2026-12-01)
+and rejected the latent `(1, 16, 1, 96, 96)` as unsupported, and its AIR
+directory had no `self2304` artifact, which no released runtime bundle
+contained.
+
+**Desktop instance.** The custom node was replaced with this branch's code,
+keeping the old copy as a backup, and `self2304` was added to the AIR
+directory. A server started with the instance's own Python environment,
+launch arguments (with a separate port, output directory and in-memory
+database), explicit `ANIMA_XDNA_*` variables and model paths then ran
+Anima Turbo V1.1 with Load Anima XDNA (Cache-backed), the INT8 profile and
+AIR attention, batch 1, Euler/simple and CFG 1, in one process:
+
+| Prompt | Steps | Server time | Latent and RGB |
+|---|---:|---:|---|
+| 768×768, reference seed, first prompt | 4 | 58.81 s | Identical to the 768×768 record |
+| 768×768, new seed | 6 | 25.16 s | Finite, 768×768×3 |
+| 1024×1024, reference seed | 4 | 27.77 s | Identical to the 1024×1024 records |
+
+The first prompt includes loading the models and runtime. The AIR warning
+named 2304 image tokens and the zero-padded last query tile. The Desktop
+window itself was not used for this check.
+
+**Runtime bundle.** `tools/package_int8_runtime.ps1` now packs, and
+`tools/install_int8_runtime.ps1` installs, `self2304`; the installer pins
+the `v0.2.0-alpha.4` release asset. A bundle packed locally from the
+Desktop instance's runtime lists 44 payload files in its manifest. 42 are
+byte-identical to the alpha.3 bundle; the two new files are
+`self2304\aie.elf` (554,608 bytes) and `self2304\manifest.json`
+(1,156 bytes), identical to the files used in the Desktop run above. The
+installer requires the bundle's file list to match its own list exactly, so
+each installer version accepts only its own bundle; the rejection of the
+alpha.3 bundle was checked below.
+
+**Installer checks.** `install_int8_runtime.ps1` ran on stub ComfyUI
+directories with the local alpha.4 bundle:
+
+| Case | Result |
+|---|---|
+| New installation | Exit 0; all 44 payload files with matching hashes; no backup |
+| Second run | Exit 0; nothing changed; no backup |
+| alpha.3 bundle with the new installer | Exit 1, "Bundle manifest does not contain exactly the required INT8 runtime files."; nothing installed |
+| alpha.3 installation by the previous installer, then the new installer | Exit 0; only `self2304` added; no backup |
+
+**One-shot upgrade.** The installation created by `install_windows.ps1
+-RuntimeProfile int8` in the
+[2026-11-23 record](#one-shot-windows-installer-validation-2026-11-23)
+(package `0.2.0a3`, alpha.3 bundle) was upgraded by rerunning the updated
+script with the same install root and `-RuntimeBundlePath` set to the local
+alpha.4 bundle. It exited with code 0 after 56 s, reused the ComfyUI
+checkout and virtual environment, installed package `0.2.0a4` and added
+`self2304` without creating a backup. The probe reported `npu2`, and the
+quick test loaded the configuration file. The installed node's Python files
+matched this branch. The installation's own `run-xdna.ps1`, with only the
+output directory added, then ran the same prompts:
+
+| Prompt | Steps | Server time | Latent and RGB |
+|---|---:|---:|---|
+| 768×768, reference seed, first prompt | 4 | 55.25 s | Identical to the 768×768 record |
+| 768×768, new seed | 6 | 55.73 s | Identical to the Desktop run |
+| 1024×1024, reference seed | 4 | 59.64 s | Identical to the 1024×1024 records |
+
+As in the 2026-11-23 record, this installation ran about twice as slowly as
+the Desktop instance, for a cause that was not identified; compare outputs,
+not times.
+
+**Limits.** One machine and one seed per case; parity is against the same
+experimental INT8/AIR profile, not a quality claim. Both installer paths used
+a locally supplied alpha.4 bundle because the `v0.2.0-alpha.4` release was
+not yet published. The default download and asset-digest check were
+subsequently verified in the [publication check below](#alpha4-published-runtime-download-2026-12-04).
+Locally packed zip files are not byte-reproducible; the
+published asset's digest is authoritative.
+
+Compact hashes and results are in
+[`evidence/comfy-desktop-768-alpha4.json`](evidence/comfy-desktop-768-alpha4.json).
+Machine paths, logs, latents and images remain local and are not committed.
+
+## Alpha.4 published runtime download (2026-12-04)
+
+The [v0.2.0-alpha.4 prerelease](https://github.com/uppiy47g/anima-xdna-comfyui/releases/tag/v0.2.0-alpha.4)
+is published at commit `45c685344e976ce0755f29e692ec3b21a97aca22`,
+without merging the 768x768 pull request. It contains the runtime ZIP,
+the `0.2.0a4` wheel and the source distribution. The published runtime ZIP
+is the exact local bundle checked above, with SHA-256
+`091352057f1f458fe2881482bd76f19c83117a779c5f30ba277a753202e4ceb1`.
+GitHub's reported asset digest matches that hash.
+
+`tools/install_int8_runtime.ps1 -ComfyUIRoot <TEST_ROOT>` was run in
+Windows PowerShell 5.1 without `-BundlePath`, using isolated stub ComfyUI
+directories. This exercised the real public release lookup, download,
+archive digest check, per-file validation and installation:
+
+| Case | Result |
+|---|---|
+| Fresh default download | Exit 0; all 44 installed files match the published bundle; no backup |
+| Default-download rerun | Exit 0; all file contents and modification times unchanged; no backup |
+| Upgrade from alpha.3 | Exit 0; all 42 existing files and modification times unchanged; only the two `self2304` files added; no backup |
+
+The upgrade fixture was first installed with the previous installer and
+the alpha.3 local bundle, then upgraded with the new installer using its
+default download. `install_windows.ps1 -RuntimeProfile int8` delegates to
+this same runtime installer when `-RuntimeBundlePath` is omitted. The
+full one-shot installer was not rerun in this follow-up; its earlier
+local-bundle upgrade and generation checks are recorded above. The tag
+and updated checkout must be used until the pull request is merged;
+the old alpha.3 installer still pins the alpha.3 bundle.
+
+Published asset hashes and results are recorded under
+`published_download_verification` in
+[`evidence/comfy-desktop-768-alpha4.json`](evidence/comfy-desktop-768-alpha4.json).
+This follow-up checks distribution and installation, not image quality.
+
 ## Public verification ladder
 
 Set placeholders only in the current shell; do not commit paths or captures.
@@ -3966,8 +4755,8 @@ Only Base v1.0, Turbo V1.1, WAI Nova Anima Turbo LoRA Ver V1.0, Radiance
 Turbo Anima v2.0, and the fixed shapes above are validated. Other Preview/Aesthetic
 checkpoints, unsupported LoRA types, LLLite, runtime ModelPatcher transformer
 patches, INT8 outside the experimental profile, training,
-resolutions other than 512×512 and 1024×1024 (baseline attention, or AIR or
-INT8 with a `self4096` artifact), other
+resolutions other than 512×512, 768×768 and 1024×1024 (baseline attention,
+or AIR or INT8 with a `self2304` or `self4096` artifact), other
 context sizes, and user batches above one are rejected. CFG batch 2 is
 executed sequentially on the single-tenant NPU.
 

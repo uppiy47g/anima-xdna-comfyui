@@ -7,7 +7,8 @@ uses pinned MIT-licensed upstream AIE microkernels, not Triton lowering.
 Two schedules share the microkernels. ``base`` uses 4 query cores per head
 with a broadcast Q tile. ``nq8pp`` uses 8 query cores per head, direct Q
 tiles, separate K/V core buffers and column-split output buffers; it is the
-schedule used for the 4096-key (1024x1024) self-attention artifact.
+schedule used for the 2304-key (768x768) and 4096-key (1024x1024)
+self-attention artifacts.
 """
 
 import argparse
@@ -415,7 +416,7 @@ def compile_attention(shape, work_dir, source_dir):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--keys", type=int, choices=(512, 1024, 4096), required=True)
+    parser.add_argument("--keys", type=int, choices=(512, 1024, 2304, 4096), required=True)
     parser.add_argument("--parallel-heads", type=int, choices=(1, 2), default=2)
     parser.add_argument(
         "--schedule", choices=("base", "nq8pp"), default="base",

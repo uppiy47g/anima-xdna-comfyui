@@ -1,0 +1,275 @@
+{
+  "date": "2026-12-03",
+  "status": "passed",
+  "scope": "comfy_desktop_768_and_alpha4_runtime_bundle",
+  "failure_before_fix": {
+    "symptom": "768x768 prompt failed in the existing Comfy Desktop instance",
+    "causes": [
+      "installed custom node predated the 768x768 change and rejected latent (1, 16, 1, 96, 96)",
+      "AIR directory had no self2304 artifact; no released runtime bundle contained it"
+    ]
+  },
+  "common_settings": {
+    "model": "anima_turboV11.safetensors",
+    "loader": "LoadAnimaXDNACache",
+    "runtime_profile": "int8-attn-l1k64-nq8pp",
+    "attention": "AIR BF16",
+    "batch": 1,
+    "cfg": 1.0,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "single_process": true
+  },
+  "desktop_instance": {
+    "fix": [
+      "custom node replaced with this branch, old copy kept as backup",
+      "self2304 added to the AIR directory"
+    ],
+    "server": "instance Python environment, launch arguments with a separate port, output directory and in-memory database, explicit ANIMA_XDNA_* variables, instance model paths",
+    "desktop_window_used": false,
+    "air_warning_tokens": 2304,
+    "runs": [
+      {
+        "prompt": "first_prompt_reference_seed",
+        "size": 768,
+        "steps": 4,
+        "seed": 700755787614899,
+        "server_e2e_s": 58.81,
+        "latent_shape": [
+          1,
+          16,
+          1,
+          96,
+          96
+        ],
+        "latent_sha256": "0e1759f1e5c28a3d470e96c541fdbd9b398d0ec2643f46a7958082dbb371be1b",
+        "rgb_sha256": "6fe562466f637b8b3652df20e7b06201f8523d79084e2277ebf97fbd996628b4",
+        "matches_reference": "docs/evidence/anima-768-padded-tail.json"
+      },
+      {
+        "prompt": "new_seed",
+        "size": 768,
+        "steps": 6,
+        "seed": 107544117078885,
+        "server_e2e_s": 25.16,
+        "latent_shape": [
+          1,
+          16,
+          1,
+          96,
+          96
+        ],
+        "latent_finite": true,
+        "latent_sha256": "d860a0cbd0ac685ef8d7a0ef3bb9098d8944784ba9c9d50e4a19d6ea5d514bd4",
+        "rgb_sha256": "11b1e87c4ed953cc98312b6763e49ce1cac03e2edb758f840af62896910b6c1c"
+      },
+      {
+        "prompt": "reference_seed",
+        "size": 1024,
+        "steps": 4,
+        "seed": 700755787614899,
+        "server_e2e_s": 27.77,
+        "latent_shape": [
+          1,
+          16,
+          1,
+          128,
+          128
+        ],
+        "latent_sha256": "0107a68286504e82851d9452240f3995a3d9ab0f48b0cc6ce228df2d66b102b0",
+        "rgb_sha256": "7bb6d1aeed05524df43f217df803465891af5b2bb9976ad01d1445f40e6dcfac",
+        "matches_reference": "docs/evidence/one-shot-installer-validation.json"
+      }
+    ]
+  },
+  "runtime_bundle": {
+    "packer": "tools/package_int8_runtime.ps1",
+    "installer_release_tag": "v0.2.0-alpha.4",
+    "alpha3": {
+      "asset": "anima-xdna-int8-runtime-0.2.0-alpha.3-win-x64.zip",
+      "sha256": "d5d98af3f8b6264ccd3a903581fe76a70223bafbb9692ef8e6c3bfd93aeb9d6f",
+      "payload_files": 42
+    },
+    "alpha4_local_build": {
+      "asset": "anima-xdna-int8-runtime-0.2.0-alpha.4-win-x64.zip",
+      "sha256": "091352057f1f458fe2881482bd76f19c83117a779c5f30ba277a753202e4ceb1",
+      "payload_files": 44,
+      "note": "zip packing is not byte-reproducible; the published asset digest is authoritative"
+    },
+    "payload_identical_to_alpha3": 42,
+    "payload_added": {
+      "xdna-runtime/air-attention-nq8pp/self2304/aie.elf": {
+        "bytes": 554608,
+        "sha256": "e5586150187d4df422ac7ffe9bed5546ac3f8ee2dbb6adfd037b8456a8a3b91c"
+      },
+      "xdna-runtime/air-attention-nq8pp/self2304/manifest.json": {
+        "bytes": 1156,
+        "sha256": "abfc74805cb5fd4b98ed54a98e45544807db4608d74492764344795052e88a94"
+      }
+    },
+    "added_files_identical_to_desktop_run": true
+  },
+  "install_int8_runtime_checks": [
+    {
+      "case": "new_installation_alpha4",
+      "exit_code": 0,
+      "payload_files_verified": 44,
+      "backup_created": false
+    },
+    {
+      "case": "second_run_alpha4",
+      "exit_code": 0,
+      "files_changed": 0,
+      "backup_created": false
+    },
+    {
+      "case": "alpha3_bundle_new_installer",
+      "exit_code": 1,
+      "message": "Bundle manifest does not contain exactly the required INT8 runtime files.",
+      "files_installed": 0
+    },
+    {
+      "case": "previous_installer_alpha3_then_new_installer_alpha4",
+      "exit_code": 0,
+      "files_added": [
+        "self2304/aie.elf",
+        "self2304/manifest.json"
+      ],
+      "backup_created": false
+    }
+  ],
+  "one_shot_upgrade": {
+    "installation": "created by tools/install_windows.ps1 -RuntimeProfile int8 on 2026-11-23",
+    "package_before": "0.2.0a3",
+    "package_after": "0.2.0a4",
+    "command": "tools/install_windows.ps1 -RuntimeProfile int8, same install root, -RuntimeBundlePath local alpha.4 bundle",
+    "exit_code": 0,
+    "elapsed_s": 56.1,
+    "reused": [
+      "ComfyUI checkout",
+      "virtual environment"
+    ],
+    "self2304_installed": true,
+    "backup_created": false,
+    "probe": {
+      "target": "npu2"
+    },
+    "quick_test_runtime_config_loaded": true,
+    "installed_node_python_files_match_branch": true,
+    "server": "installation run-xdna.ps1 with only --output-directory added; configuration from xdna-runtime/anima-xdna.json",
+    "runs": [
+      {
+        "prompt": "first_prompt_reference_seed",
+        "size": 768,
+        "steps": 4,
+        "seed": 700755787614899,
+        "server_e2e_s": 55.25,
+        "latent_shape": [
+          1,
+          16,
+          1,
+          96,
+          96
+        ],
+        "latent_sha256": "0e1759f1e5c28a3d470e96c541fdbd9b398d0ec2643f46a7958082dbb371be1b",
+        "rgb_sha256": "6fe562466f637b8b3652df20e7b06201f8523d79084e2277ebf97fbd996628b4",
+        "matches_reference": "docs/evidence/anima-768-padded-tail.json"
+      },
+      {
+        "prompt": "new_seed",
+        "size": 768,
+        "steps": 6,
+        "seed": 107544117078885,
+        "server_e2e_s": 55.73,
+        "latent_shape": [
+          1,
+          16,
+          1,
+          96,
+          96
+        ],
+        "latent_finite": true,
+        "latent_sha256": "d860a0cbd0ac685ef8d7a0ef3bb9098d8944784ba9c9d50e4a19d6ea5d514bd4",
+        "rgb_sha256": "11b1e87c4ed953cc98312b6763e49ce1cac03e2edb758f840af62896910b6c1c"
+      },
+      {
+        "prompt": "reference_seed",
+        "size": 1024,
+        "steps": 4,
+        "seed": 700755787614899,
+        "server_e2e_s": 59.64,
+        "latent_shape": [
+          1,
+          16,
+          1,
+          128,
+          128
+        ],
+        "latent_sha256": "0107a68286504e82851d9452240f3995a3d9ab0f48b0cc6ce228df2d66b102b0",
+        "rgb_sha256": "7bb6d1aeed05524df43f217df803465891af5b2bb9976ad01d1445f40e6dcfac",
+        "matches_reference": "docs/evidence/one-shot-installer-validation.json"
+      }
+    ],
+    "timing_note": "about twice as slow as the Desktop instance, as in the 2026-11-23 record; cause not identified"
+  },
+  "published_download_verification": {
+    "date": "2026-12-04",
+    "release_url": "https://github.com/uppiy47g/anima-xdna-comfyui/releases/tag/v0.2.0-alpha.4",
+    "target_commit": "45c685344e976ce0755f29e692ec3b21a97aca22",
+    "published_at": "2026-12-04T01:28:48Z",
+    "draft": false,
+    "prerelease": true,
+    "assets": [
+      {
+        "name": "anima-xdna-int8-runtime-0.2.0-alpha.4-win-x64.zip",
+        "size": 549582,
+        "digest": "sha256:091352057f1f458fe2881482bd76f19c83117a779c5f30ba277a753202e4ceb1"
+      },
+      {
+        "name": "anima_xdna_comfyui-0.2.0a4-py3-none-any.whl",
+        "size": 170565,
+        "digest": "sha256:7f998e47e83f2606e3263a910081b9e0a4b7858c2f21c8ac2c02ea3b65ebc186"
+      },
+      {
+        "name": "anima_xdna_comfyui-0.2.0a4.tar.gz",
+        "size": 6867566,
+        "digest": "sha256:4e8f8cd0bd620aa0b9926e0477a233dd9be3f9a075d48cc801907533cbfc5ea0"
+      }
+    ],
+    "runtime_installer": "tools/install_int8_runtime.ps1",
+    "bundle_override": false,
+    "fresh_install": {
+      "exit_code": 0,
+      "payload_files_verified": 44,
+      "backup_created": false
+    },
+    "rerun": {
+      "exit_code": 0,
+      "files_or_timestamps_changed": 0,
+      "backup_created": false
+    },
+    "alpha3_upgrade": {
+      "setup": "previous installer with the alpha.3 local bundle",
+      "exit_code": 0,
+      "payload_files_verified": 44,
+      "existing_files_or_timestamps_changed": 0,
+      "files_added": [
+        "xdna-runtime/air-attention-nq8pp/self2304/aie.elf",
+        "xdna-runtime/air-attention-nq8pp/self2304/manifest.json"
+      ],
+      "backup_created": false
+    }
+  },
+  "harness_sha256": {
+    "run_prompts.py": "fd74c62048f83d107ee120c1a675cb2c9ab6ce025959ec0f02320f3399bd6220",
+    "verify_download.py": "398f2367818fe41421e8fed3ab912ee701bc40dd27438f9fe84323ac56f9e8a7"
+  },
+  "limitations": [
+    "Single machine and one seed per case.",
+    "Output parity is against the same experimental INT8/AIR profile, not a quality claim.",
+    "The Comfy Desktop window was not used; the server reproduced the instance settings.",
+    "The initial installer checks used a local alpha.4 bundle. The 2026-12-04 follow-up exercised the runtime installer's public release download and digest check on stub ComfyUI directories, not a full one-shot online installation.",
+    "Server times include sampling, VAE decoding and image/latent saving.",
+    "Local paths, logs, latents and images are not published."
+  ]
+}

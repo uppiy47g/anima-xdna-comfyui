@@ -112,9 +112,13 @@ installer-created configuration compiled its Triton cache and ran without it.
 This requires the already-provisioned
 [INT8/AIR runtime](../README.md#enabling-the-experimental-int8-profile),
 including the four host DLLs. For **1024x1024**, the AIR directory must contain
-`self4096` as well as `self` and `cross`; the alpha.3 runtime bundle includes
-it, while the alpha.2 bundle contains only `self` and `cross`. Missing
-artifacts are errors, not a CPU fallback. Keep manifests UTF-8 without BOM.
+`self4096` as well as `self` and `cross`, and for **768x768** it must also
+contain `self2304`. The alpha.4 runtime bundle includes both; the alpha.3
+bundle has no `self2304`, and the alpha.2 bundle contains only `self` and
+`cross`. To add them to an existing installation, rerun
+`install_int8_runtime.ps1` (or the one-shot installer) from an updated
+checkout. Missing artifacts are errors, not a CPU fallback. Keep manifests
+UTF-8 without BOM.
 
 These settings retain the existing experimental INT8 output, host/NPU overlap
 and BF16 Qwen Image VAE optimization. They do not make INT8/AIR numerically
@@ -145,10 +149,11 @@ with the existing Anima Turbo V1.1, Qwen text encoder and Qwen Image VAE;
 connect its MODEL directly to KSampler. Ordinary supported LoRA nodes still
 go after the loader, with the existing runtime restrictions.
 
-For a smoke check, use batch 1, four steps, CFG 1, Euler/simple and either
-512x512 or 1024x1024. Change the seed between prompts to actually exercise the
+For a smoke check, use batch 1, four steps, CFG 1, Euler/simple and
+512x512, 768x768 or 1024x1024. Change the seed between prompts to actually exercise the
 sampler. The first prompt prepares the runtime and checks INT8 boundaries;
-it is expected to be slower.
+it is expected to be slower. At 768x768 the Console also warns that AIR
+attention at 2304 tokens is experimental and not control-equivalent.
 
 The Console should show the optimized INT8/AIR hooks and cache-backed MODEL,
 not a GPU backend. The following read-only checks verify that the running
@@ -172,6 +177,11 @@ dispatches. See the [Desktop validation record](anima-xdna-reproducibility.md#co
   environment values. Selecting CPU hardware alone does not install XDNA.
 - **Configuration error at startup:** the message names the configuration
   file. Fix invalid JSON, unknown keys or a byte-order mark.
+- **768x768 fails:** an `UnsupportedTensor` error naming shape
+  `(1, 16, 1, 96, 96)` means the instance still loads an older custom node,
+  and a missing `self2304\manifest.json` means its AIR directory predates the
+  alpha.4 runtime bundle. Update the custom node and the runtime as described
+  above, then restart the instance.
 - **Models missing:** correct Storage paths; do not download duplicate
   checkpoints just to make the dropdown populate.
 - **Port busy:** stop the old launcher/instance before starting Desktop.

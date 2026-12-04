@@ -132,15 +132,19 @@ class AIRAttentionTests(unittest.TestCase):
         self.assertIn("$env:ANIMA_XDNA_ATTENTION_BACKEND = $AttentionBackend", launcher)
         self.assertIn('if ($AttentionBackend -eq "air")', launcher)
         self.assertIn("-AttentionBackend air requires -AIRAttentionDirectory.", launcher)
-        self.assertIn('version = "0.2.0a3"', (root / "pyproject.toml").read_text())
+        self.assertIn('version = "0.2.0a4"', (root / "pyproject.toml").read_text())
         notes = (root / "docs" / "releases" / "0.2.0-alpha.1.md").read_text()
         for warning in ("29.035%", "15.975/255", "27.095", "18.765", "28.98"):
             self.assertIn(warning, notes)
         runtime_notes = (root / "docs" / "releases" / "0.2.0-alpha.2.md").read_text()
         self.assertIn("versioned Windows x64 runtime bundle", runtime_notes)
         self.assertIn("self4096", (root / "docs" / "releases" / "0.2.0-alpha.3.md").read_text())
+        self.assertIn("self2304", (root / "docs" / "releases" / "0.2.0-alpha.4.md").read_text())
         installer = (root / "tools" / "install_int8_runtime.ps1").read_text()
-        self.assertIn('$releaseTag = "v0.2.0-alpha.3"', installer)
+        self.assertIn('$releaseTag = "v0.2.0-alpha.4"', installer)
+        self.assertIn('@("self", "cross", "self2304", "self4096")', installer)
+        packager = (root / "tools" / "package_int8_runtime.ps1").read_text()
+        self.assertIn('"self2304"', packager)
         self.assertIn("$asset.digest", installer)
 
     def test_backend_rejects_masks_and_cleans_partial_loads(self):
@@ -173,27 +177,29 @@ class AIRAttentionTests(unittest.TestCase):
                 attention_mask=None,
             )
 
-        for tokens in (1024, 4096):
+        for tokens in (1024, 2304, 4096):
             backend.validate(config, inputs(tokens))
         for tokens, context in ((2048, 512), (512, 512), (4096, 256)):
             with self.subTest(tokens=tokens, context=context):
-                with self.assertRaisesRegex(UnsupportedTensor, "1024 or 4096 image tokens"):
+                with self.assertRaisesRegex(UnsupportedTensor, "1024, 2304 or 4096 image tokens"):
                     backend.validate(config, inputs(tokens, context))
 
-        runners = {keys: Mock(shape=AttentionShape(keys)) for keys in (512, 1024, 4096)}
+        runners = {keys: Mock(shape=AttentionShape(keys)) for keys in (512, 1024, 2304, 4096)}
         for keys, runner in runners.items():
             runner.run.return_value = keys
         backend.runners.update(runners)
-        backend._announced.update((1024, 4096))
+        backend._announced.update((1024, 2304, 4096))
 
         def call(tokens, keys):
             return backend(torch.empty(1, tokens, 1), torch.empty(1, keys, 1), torch.empty(1, keys, 1))
 
         self.assertEqual(call(1024, 1024), 1024)
         self.assertEqual(call(1024, 512), 512)
+        self.assertEqual(call(2304, 2304), 2304)
+        self.assertEqual(call(2304, 512), 512)
         self.assertEqual(call(4096, 4096), 4096)
         self.assertEqual(call(4096, 512), 512)
-        for tokens, keys in ((2048, 2048), (4096, 1024), (1024, 4096), (4096, 256)):
+        for tokens, keys in ((2048, 2048), (4096, 1024), (1024, 4096), (4096, 256), (2304, 1024)):
             with self.subTest(tokens=tokens, keys=keys):
                 with self.assertRaisesRegex(UnsupportedTensor, "unsupported AIR attention shape"):
                     call(tokens, keys)
@@ -206,7 +212,7 @@ class AIRAttentionTests(unittest.TestCase):
         def open_runner(manifest):
             name = manifest.parent.name
             opened.append(name)
-            keys = {"self": 1024, "self4096": 4096, "cross": 512}[name]
+            keys = {"self": 1024, "self2304": 2304, "self4096": 4096, "cross": 512}[name]
             return Mock(shape=AttentionShape(wrong_keys.get(name, keys)))
 
         with patch("anima_xdna_poc.air_attention.AIRAttention", side_effect=open_runner):
@@ -228,9 +234,16 @@ class AIRAttentionTests(unittest.TestCase):
             with self.assertLogs("anima_xdna_poc.air_attention", "WARNING") as logs:
                 backend._open(4096)
             self.assertIn("1024x1024", logs.output[0])
+            self.assertIn("4 1024-query dispatches", logs.output[0])
             self.assertIn("not quality-equivalent", logs.output[0])
-        self.assertEqual(opened, ["self", "cross", "self4096", "self4096"])
-        self.assertEqual(sorted(backend.runners), [512, 1024, 4096])
+            with self.assertLogs("anima_xdna_poc.air_attention", "WARNING") as logs:
+                backend._open(2304)
+            self.assertIn("768x768", logs.output[0])
+            self.assertIn("3 1024-query dispatches", logs.output[0])
+            self.assertIn("zero-padded", logs.output[0])
+            self.assertIn("16.9/255", logs.output[0])
+        self.assertEqual(opened, ["self", "cross", "self4096", "self4096", "self2304"])
+        self.assertEqual(sorted(backend.runners), [512, 1024, 2304, 4096])
         self.assertIs(backend.runners[512], resident[512])
         backend.close()
         self.assertEqual(backend.runners, {})
@@ -370,7 +383,7 @@ class AIRAttentionTests(unittest.TestCase):
 
     def test_fixed_shape_and_host_sync_budget(self):
         for keys, h2d in (
-            (512, 8 * 1024**2), (1024, 12 * 1024**2), (4096, 36 * 1024**2),
+            (512, 8 * 1024**2), (1024, 12 * 1024**2), (2304, 22 * 1024**2), (4096, 36 * 1024**2),
         ):
             shape = AttentionShape(keys)
             self.assertEqual(shape.h2d_bytes, h2d)
@@ -413,7 +426,7 @@ class AIRAttentionTests(unittest.TestCase):
         strided_q = q.transpose(1, 2).contiguous().transpose(1, 2)
         self.assertFalse(strided_q.is_contiguous())
         self.assertTrue(torch.equal(attention.run(strided_q, k, k), output))
-        for invalid in (q.float(), q[:, :512], q * float("nan")):
+        for invalid in (q.float(), q[:8], q[:, :0], q * float("nan")):
             with self.subTest(dtype=invalid.dtype, shape=invalid.shape):
                 with self.assertRaises(ValueError):
                     attention.run(invalid, k, k)
@@ -425,12 +438,14 @@ class AIRAttentionTests(unittest.TestCase):
 
         def run(arrays, **kwargs):
             calls.append(kwargs)
+            queries.append(arrays[0].copy())
             self.assertEqual(kwargs["bo_key"], "attention")
             self.assertEqual(kwargs["intermediate_indices"], {3})
             self.assertEqual(kwargs["output_indices"], {3})
             arrays[3][...] = arrays[0]
             return {3: arrays[3]}
 
+        queries = []
         attention.runner = Mock()
         attention.runner.run.side_effect = run
         q = torch.randn(16, 4096, 128).to(torch.bfloat16)
@@ -444,8 +459,16 @@ class AIRAttentionTests(unittest.TestCase):
         calls.clear()
         attention.run(q, k, k)
         self.assertIsNone(calls[0].get("static_indices"))
-        with self.assertRaises(ValueError):
-            attention.run(q[:, :1536], k, k)
+        # 768x768: 2304 = 1024 + 1024 + 256 rows; the tail tile is zero-padded.
+        calls.clear()
+        queries.clear()
+        output = attention.run(q[:, :2304], k, k)
+        self.assertTrue(torch.equal(output, q[:, :2304]))
+        self.assertEqual(
+            [kwargs.get("static_indices") for kwargs in calls], [None, {1, 2}, {1, 2}],
+        )
+        self.assertEqual([array.shape for array in queries], [(16, 1024, 128)] * 3)
+        self.assertFalse(queries[2][:, 256:].astype("float32").any())
         with self.assertRaises(ValueError):
             attention.run(q[:, :, :64], k, k)
 
@@ -514,7 +537,7 @@ class AIRAttentionTests(unittest.TestCase):
 
     @unittest.skipUnless(importlib.util.find_spec("air"), "MLIR-AIR bindings not installed")
     def test_direct_air_module_keeps_intermediates_on_device(self):
-        for keys, query_cores in ((512, 4), (1024, 4), (1024, 8), (4096, 8)):
+        for keys, query_cores in ((512, 4), (1024, 4), (1024, 8), (2304, 8), (4096, 8)):
             with self.subTest(keys=keys, query_cores=query_cores), tempfile.TemporaryDirectory() as directory:
                 shape = AttentionShape(keys, query_cores=query_cores)
                 module = build_module(shape, Path(directory) / "attention.o")

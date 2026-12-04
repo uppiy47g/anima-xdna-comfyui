@@ -156,8 +156,9 @@ the original LoRA workflow, again with bitwise-identical latents; see the
 The standard path also accepts a 1024×1024 latent (`[1,16,1,128,128]`, 4096
 image tokens). Every XDNA dispatch is split into the 1024-row and 1024-key
 kernel shapes that are validated at 512×512, so both resolutions share the
-resident weights and the compiled kernels. A block uses 76 dispatches. Row
-counts that do not tile evenly raise an error; there is no CPU fallback.
+resident weights and the compiled kernels. A block uses 76 dispatches. Other
+resolutions than 512×512, [768×768](#768768-output) and 1024×1024 raise an
+error; there is no CPU fallback.
 
 - **Attention backend.** Baseline attention (leave
   `ANIMA_XDNA_ATTENTION_BACKEND` unset or set it to `baseline`) is the default
@@ -185,6 +186,36 @@ counts that do not tile evenly raise an error; there is no CPU fallback.
 
 See the [1024×1024 tiling section](docs/anima-xdna-reproducibility.md#anima-1024x1024-by-tiling-xdna-dispatches-2026-11-16)
 and the [AIR 4096-key section](docs/anima-xdna-reproducibility.md#air-attention-at-4096-keys-for-1024x1024-2026-11-16)
+of the reproducibility report.
+
+#### 768×768 output
+
+A 768×768 latent (`[1,16,1,96,96]`, 2304 image tokens) is two full
+1024-token tiles plus a 256-token tail. The tail is zero-padded to a full
+tile and the padded output is dropped, so the real rows are computed exactly
+with the same kernels and resident weights. A block uses 51 dispatches with
+baseline attention, 33 with AIR attention and 24 with the INT8 profile.
+
+- **Artifacts.** Baseline attention needs nothing else. AIR attention and the
+  experimental INT8 profile need a `self2304` AIR artifact beside `self` and
+  `cross`, because AIR keys cannot be padded. The alpha.4 runtime bundle, and
+  therefore the one-shot installer's INT8 profile, includes it. For an AIR
+  directory set up by hand, build it as described in
+  [AIR attention at 768x768](anima_xdna_poc/README.md#air-attention-at-768x768).
+  Without it a 768×768 prompt stops with an explicit error.
+- **Speed.** On the test machine, running on battery power and slower than
+  for the other figures in this README, a 4-step, CFG 1 Turbo V1.1 prompt
+  sampled in 192.5 s with baseline attention, 76–83 s with AIR BF16, and
+  48.0 s (first prompt) and 20.4 s (warm) with INT8. Warm INT8 at 1024×1024
+  took 31.7–32.1 s in the same session.
+- **Quality.** Neither AIR nor INT8 is quality-equivalent. For one fixed
+  seed, the AIR image differs from the baseline-attention image by MAE
+  16.9/255 (PSNR 17.7 dB), and the INT8 image from the AIR image by MAE
+  21.8/255 (PSNR 15.9 dB). No image showed tile seams.
+- **Memory.** On a 24 GB system, at least 2.9 GiB (baseline attention),
+  3.3 GiB (AIR BF16) and 4.8 GiB (INT8) remained free during sampling.
+
+See the [768×768 section](docs/anima-xdna-reproducibility.md#anima-768x768-by-zero-padding-the-tail-tile-2026-12-01)
 of the reproducibility report.
 
 ### Experimental INT8/AIR profile
@@ -232,6 +263,52 @@ Details, limits and the single-machine caveats are in the reproducibility
 report: [host/NPU overlap](docs/anima-xdna-reproducibility.md#int8-at-1024x1024-with-hostnpu-overlap-2026-11-17)
 and [AIR attention overlap](docs/anima-xdna-reproducibility.md#air-attention-overlap-at-1024x1024-2026-11-17).
 
+The profile runs 768×768 the same way, with the `self2304` artifact from the
+alpha.4 runtime bundle; see [768×768 output](#768768-output).
+
+#### Faster Base v1.0 sampling at 1024x1024
+
+With CFG above 1, every sampler step runs the 28 blocks twice, once for each
+prompt. For Anima Base v1.0 at 1024x1024 and CFG 2, measured with **Load Anima
+XDNA (Cache-backed)**, the INT8 profile, AIR `self4096` attention with
+host/NPU overlap and Euler/simple, two workflow settings cut median warm
+sampling time from 341 s at 30 steps to 149 s (−56%). A visual check (one
+viewer, three seeds, one prompt) found that both keep the basic image quality:
+
+- **20 steps instead of 30.** Set the KSampler's `steps` to 20; keep CFG 2.
+- **CFG 1 in the last 14 steps.** Pass the MODEL through ComfyUI's core
+  **CFG Override** node (`model/sampling/guiders`) before the KSampler, with
+  `cfg` 1.0, `start_percent` 0.275 and `end_percent` 1.0. At CFG 1 ComfyUI
+  evaluates only the positive prompt, so these steps take half as long. In
+  them the negative prompt has no effect and guidance toward the prompt is
+  weaker.
+
+| KSampler steps | CFG Override `start_percent` (steps at CFG 1) | 28-block passes per image | Median sampler (s) | Versus 30 steps |
+|---:|---|---:|---:|---:|
+| 30 | not used | 60 | 341.41 | — |
+| 20 | not used | 40 | 228.84 | −33.0% |
+| 20 | 0.675 (15–20) | 34 | 194.53 | −43.0% |
+| 20 | 0.475 (11–20) | 30 | 171.82 | −49.7% |
+| 20 | 0.275 (7–20) | 26 | 149.09 | −56.3% |
+
+Against 30 steps, 20 steps differ in fine detail. CFG 1 in the last 14 steps
+showed further subtle changes, such as whether the mouth is open in one of the
+three images, without breaking the images; to stay closer to CFG 2, use
+`start_percent` 0.475 or 0.675. These step ranges hold for 20 steps with the
+simple scheduler; other step counts or schedulers select other steps.
+ComfyUI's LazyCache node was rejected: already at threshold 0.1, outlines
+blurred and the images looked unfinished. None of these settings is a default,
+and the included workflow remains the 4-step Turbo V1.1 example.
+
+Timings exclude loading, text encoding and VAE decode (about 6 s). The rows
+without CFG Override come from the
+[step-count sweep](docs/anima-xdna-reproducibility.md#base-v10-at-1024x1024-30-24-and-20-euler-steps-2026-12-01),
+the others from a
+[second series](docs/anima-xdna-reproducibility.md#base-v10-at-1024x1024-cfg-1-late-in-20-euler-steps-2026-12-01)
+whose 20-step CFG 2 controls reproduced the step-count sweep's 20-step images
+bit for bit, in a median 228.63 s; see also the
+[LazyCache sweep](docs/anima-xdna-reproducibility.md#base-v10-at-1024x1024-lazycache-at-20-euler-steps-2026-12-01).
+
 ## Supported configuration
 
 The validated configuration is:
@@ -245,11 +322,12 @@ The validated configuration is:
   `170594057a22673349ddf0a3d88624b7fa5865bb`.
 - Anima Base v1.0, Turbo V1.1, the validated WAI Nova Anima Turbo LoRA
   Ver V1.0 full checkpoint, or Radiance Turbo Anima v2.0.
-- Batch 1 and adapted Qwen context `[1, 512, 1024]`, with either 512×512
-  output (1024 image tokens) or, on the standard BF16 path, 1024×1024 output
-  (4096 image tokens) with baseline attention or the experimental AIR
-  attention that has a `self4096` artifact. The experimental INT8 profile
-  also accepts 1024×1024 with the `self4096` artifact.
+- Batch 1 and adapted Qwen context `[1, 512, 1024]`, with 512×512 output
+  (1024 image tokens) or, on the standard BF16 path, 768×768 (2304 image
+  tokens) or 1024×1024 output (4096 image tokens) with baseline attention or
+  with experimental AIR attention that has a `self2304` or `self4096`
+  artifact. The experimental INT8 profile also accepts 768×768 and 1024×1024
+  with the same artifacts.
 - BF16 execution weights and block activations; the sampler latent is FP32.
 
 Compatible F16 or F32 Anima sources are normalized to BF16 when the local
@@ -312,7 +390,10 @@ is optional and writes an `extra_model_paths.yaml` for a directory containing
 downloaded. `-RuntimeBundlePath` uses a local copy of the release bundle,
 `-XrtSdkDirectory` an existing XRT SDK, and `-NumThreads` overrides the
 10 host threads. Rerunning into the same directory reuses its ComfyUI checkout
-and virtual environment.
+and virtual environment. To update an existing installation, for example for
+768×768 output, update this checkout and rerun the installer with the same
+`-RuntimeProfile` and `-InstallRoot`: it copies the updated custom node and
+adds the new runtime bundle files, backing up any file it replaces.
 
 The installer probes the NPU, requires target `npu2` and runtime `xrt`, and
 loads ComfyUI with the node once (`--quick-test-for-ci`). It writes:
@@ -441,8 +522,9 @@ installation, first install the custom node and the ABI-matched Windows XRT,
 `pyxrt`, Triton-XDNA/MLIR/LLVM-AIE dependencies as described above. The
 profile bundle does not install ComfyUI, Python, the AMD driver/XRT stack,
 model weights, or the Python dependencies. It supplies the fixed-shape
-INT8/AIR artifacts, including the `self4096` AIR artifact for 1024x1024, the
-four prebuilt host-kernel DLLs, and the profile launcher.
+INT8/AIR artifacts, including the `self2304` and `self4096` AIR artifacts
+for 768x768 and 1024x1024, the four prebuilt host-kernel DLLs, and the
+profile launcher.
 
 Stop ComfyUI, open PowerShell in the custom-node checkout, and run:
 
@@ -451,7 +533,7 @@ Stop ComfyUI, open PowerShell in the custom-node checkout, and run:
 ```
 
 The installer downloads the version-pinned bundle from the
-[GitHub prerelease](https://github.com/uppiy47g/anima-xdna-comfyui/releases/tag/v0.2.0-alpha.3),
+[GitHub prerelease](https://github.com/uppiy47g/anima-xdna-comfyui/releases/tag/v0.2.0-alpha.4),
 checks its GitHub SHA-256 digest and every payload file, then installs the
 runtime under `<COMFYUI_ROOT>\xdna-runtime`, copies the DLLs into this node,
 and places `run-xdna-int8.ps1` beside the existing `run-xdna.ps1`. Replaced

@@ -33,8 +33,9 @@ ATTACHMENT_KEY = "anima_xdna2_runtime"
 SOURCE_PROVENANCE_KEY = "anima_xdna2_source_provenance"
 AUTO_CHECKPOINT = "Auto (from MODEL)"
 SUPPORTED_SHAPE = (1, 16, 1, 64, 64)
-# 512x512 and 1024x1024 latents; larger grids are tiled into 1024-token NPU dispatches.
-SUPPORTED_SHAPES = (SUPPORTED_SHAPE, (1, 16, 1, 128, 128))
+# 512x512, 768x768 and 1024x1024 latents; larger grids are tiled into
+# 1024-token NPU dispatches (768x768's 256-token tail is zero-padded).
+SUPPORTED_SHAPES = (SUPPORTED_SHAPE, (1, 16, 1, 96, 96), (1, 16, 1, 128, 128))
 
 
 @dataclass
@@ -407,7 +408,8 @@ class SharedRuntime:
             raise UnsupportedTensor(
                 "Anima XDNA currently supports a batch-1 latent (or the "
                 "sampler's two-way CFG batch) with shape [B,16,1,64,64] "
-                "(512x512) or [B,16,1,128,128] (1024x1024), "
+                "(512x512), [B,16,1,96,96] (768x768) or [B,16,1,128,128] "
+                "(1024x1024), "
                 f"got {tuple(x.shape)}"
             )
         if tuple(context.shape) != (x.shape[0], 512, 1024):

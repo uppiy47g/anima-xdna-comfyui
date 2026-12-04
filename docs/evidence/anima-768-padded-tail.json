@@ -1,0 +1,702 @@
+{
+  "experiment": "Anima 768x768 (latent [1,16,1,96,96], 2304 image tokens) by zero-padding the 256-token tail to the 1024-token XDNA tile, with a dedicated 2304-key self2304 AIR artifact, on baseline attention, AIR BF16 attention and the INT8 profile",
+  "date": "2026-12-01",
+  "repository_base": "6150d6e529abc13e616c58f3f52ade48942378ed",
+  "deployed": false,
+  "configuration": {
+    "cpu": "AMD Ryzen AI 9 365 (Zen 5), XDNA 2 npu2",
+    "system_memory_bytes": 25359659008,
+    "power": "battery, Windows Balanced power scheme",
+    "python": "3.13.9",
+    "torch_version": "2.14.1+cpu",
+    "torch_threads": 10,
+    "comfyui_version": "0.38.0",
+    "comfyui_commit": "170594057a22673349ddf0a3d88624b7fa5865bb",
+    "slowdown_vs_earlier_records": "one-block AIR 4096-token profile 822.5 ms vs 639.8 ms (2026-11-16); warm INT8 1024x1024 sampling 31.7-32.1 s vs 21.2-22.7 s (2026-11-17)"
+  },
+  "design": {
+    "tiling": "2304 = 2 x 1024 + 256; every XDNA dispatch keeps the 1024-row/1024-key kernel shapes of 512x512; the tail tile is zero-padded and the padded output removed",
+    "exactness": "padded rows only add dropped output rows; padded reduction terms add exact zeros; padded output columns (baseline QK scores) are sliced off before scale, mask and softmax",
+    "air_keys": "AIR online softmax spans every compiled key, so keys cannot be zero-padded; self-attention uses a 2304-key self2304 artifact (36 key tiles of 64); 3 query dispatches share resident K/V, the last one zero-pads 768 query rows",
+    "int8": "INT8 GEMMs and fused host kernels keep 1024 rows; tail activations are padded with zero values and unit scales (the fused kernels reject non-positive scales); a separately sized FusedIO handles the 256-row entry/exit; overlap schedule unchanged",
+    "dispatches_per_block": {
+      "baseline_chain": 51,
+      "air_chain": 33,
+      "int8_comfyui": 24,
+      "for_comparison_1024x1024": {
+        "baseline_chain": 76,
+        "air_chain": 44,
+        "int8_comfyui": 32
+      }
+    },
+    "fallback": "none; a missing self2304 artifact or another unsupported token count raises",
+    "artifact": {
+      "self2304": {
+        "shape": {
+          "keys": 2304,
+          "heads": 16,
+          "queries": 1024,
+          "depth": 128,
+          "query_tile": 32,
+          "key_tile": 64,
+          "query_cores": 8,
+          "parallel_heads": 2
+        },
+        "schedule": "nq8pp",
+        "variant": {
+          "mode": "full",
+          "kv_buffers": 2,
+          "q_mode": "direct",
+          "out_split": 2,
+          "no_split": true,
+          "q_split": 2,
+          "split_axis": "column"
+        },
+        "elf_sha256": "e5586150187d4df422ac7ffe9bed5546ac3f8ee2dbb6adfd037b8456a8a3b91c",
+        "elf_bytes": 554608,
+        "kernel_sha256": "490249c83ab26777aeed6b044c6f1bca521d10a307932cff9dc01f8b07530943",
+        "module_sha256": "3d012ea8634246da3b6863b32e8f3de3b033699961599f3e552eb94b19845222",
+        "module_sha256_note": "digest of the MLIR text, which embeds the kernel object path; it differs between work directories while the kernel and ELF digests do not",
+        "upstream_commit": "508ca731ef0384fd3729ac1688e0b5d9a0ef5efe",
+        "source_sha256": {
+          "attn_npu2.cc": "56397ccfb36f2a9326ecbd6d6face26610ce161e488327698abff03e097f12e7",
+          "zero.cc": "23cb847ed6bc1f3db6f0c8e05b1aa91a029e464d083ee1f09d2e4cf1f9110eba"
+        },
+        "compile_wall_ms": 50983,
+        "generator": "python -m examples.air_attention --keys 2304 --schedule nq8pp --parallel-heads 2",
+        "manifest_elf_path_note": "the generator records an absolute elf_path; the bundled manifests use the relative aie.elf"
+      },
+      "unchanged": {
+        "self": "dde8ae3533003a61036ad18ae153a342743a3d05cf6ee4f56108a540cdfa8ef2",
+        "cross": "c849bec474984f677a34b18648f42e1749b2b71ff042ec090cc8033125dd2d34",
+        "self4096": "ba53bb0f0242c3858bb1de0fbc67187b354c38b8326dff92363c0a893b563f5c"
+      },
+      "runtime_bundle": "the alpha.3 INT8 runtime bundle and installer do not include self2304; it is added by hand"
+    }
+  },
+  "hardware_chain": {
+    "model": "Base v1.0 Diffusers transformer",
+    "image_tokens": 2304,
+    "air_blocks_0_28": {
+      "status": "match",
+      "gates": {
+        "max_block_normalized_rms": 0.05,
+        "max_final_normalized_rms": 0.02
+      },
+      "input": "deterministic synthetic",
+      "block_range": [
+        0,
+        28
+      ],
+      "dispatches": 924,
+      "dispatches_per_block": 33.0,
+      "cached_run_ms": [
+        17776.9,
+        18355.5
+      ],
+      "populate_or_validate_ms": 95315.9,
+      "cpu_oracle_ms": 59884.0,
+      "block_wall_ms_range": [
+        626.1,
+        680.8
+      ],
+      "worst_block": {
+        "block": 26,
+        "normalized_rms": 0.018585,
+        "max_abs": 0.328125,
+        "mean_abs": 0.0033194
+      },
+      "final": {
+        "block": 27,
+        "normalized_rms": 0.018469,
+        "max_abs": 0.328125,
+        "mean_abs": 0.0037785
+      },
+      "counters": {
+        "h2d_staging_bytes": 4433379328,
+        "d2h_staging_bytes": 11098128384,
+        "allocations": 0,
+        "resident_hits": 1092,
+        "host_copy_ms": 124.3,
+        "cache_sync_ms": 153.8,
+        "host_operations_ms": 1511.4
+      }
+    },
+    "baseline_blocks_0_28": {
+      "status": "match",
+      "gates": {
+        "max_block_normalized_rms": 0.05,
+        "max_final_normalized_rms": 0.05
+      },
+      "input": "deterministic synthetic",
+      "block_range": [
+        0,
+        28
+      ],
+      "dispatches": 1428,
+      "dispatches_per_block": 51.0,
+      "cached_run_ms": [
+        38802.7
+      ],
+      "populate_or_validate_ms": 123374.9,
+      "cpu_oracle_ms": 59574.9,
+      "block_wall_ms_range": [
+        1341.1,
+        1473.9
+      ],
+      "worst_block": {
+        "block": 26,
+        "normalized_rms": 0.017363,
+        "max_abs": 0.2578125,
+        "mean_abs": 0.0031776
+      },
+      "final": {
+        "block": 27,
+        "normalized_rms": 0.017238,
+        "max_abs": 0.265625,
+        "mean_abs": 0.0035849
+      },
+      "counters": {
+        "h2d_staging_bytes": 23341301760,
+        "d2h_staging_bytes": 41573941248,
+        "allocations": 0,
+        "resident_hits": 1764,
+        "host_copy_ms": 113.4,
+        "cache_sync_ms": 140.7,
+        "host_operations_ms": 5853.9
+      }
+    },
+    "air_one_block_profile_2304": {
+      "cached_run_ms": [
+        599.0,
+        602.7
+      ],
+      "dispatches": 33,
+      "block_wall_ms": 602.3,
+      "normalized_rms": 0.002174,
+      "groups_ms": {
+        "self_attention": [
+          48.8,
+          3
+        ],
+        "cross_attention": [
+          32.0,
+          3
+        ],
+        "linear_and_ffn": [
+          469.8,
+          27
+        ],
+        "other_host": 45.4,
+        "format": "[ms, dispatches]"
+      }
+    },
+    "air_one_block_profile_4096_same_session": {
+      "cached_run_ms": [
+        838.1,
+        822.9
+      ],
+      "dispatches": 44,
+      "block_wall_ms": 822.5,
+      "normalized_rms": 0.001901,
+      "groups_ms": {
+        "self_attention": [
+          105.1,
+          4
+        ],
+        "cross_attention": [
+          31.2,
+          4
+        ],
+        "linear_and_ffn": [
+          604.1,
+          36
+        ],
+        "other_host": 80.8,
+        "format": "[ms, dispatches]"
+      }
+    },
+    "air_speedup_vs_baseline": [
+      2.11,
+      2.18
+    ]
+  },
+  "regression_512x512": {
+    "head": {
+      "cached_run_ms": [
+        775.5,
+        777.2
+      ],
+      "dispatches": [
+        44,
+        44
+      ],
+      "worst_block": {
+        "block": 3,
+        "normalized_rms": 0.008475,
+        "max_abs": 0.0546875,
+        "mean_abs": 0.0004837
+      }
+    },
+    "tree": {
+      "cached_run_ms": [
+        749.5,
+        748.3
+      ],
+      "dispatches": [
+        44,
+        44
+      ],
+      "worst_block": {
+        "block": 3,
+        "normalized_rms": 0.008475,
+        "max_abs": 0.0546875,
+        "mean_abs": 0.0004837
+      }
+    },
+    "per_block_errors_equal": true,
+    "description": "AIR chain, 1024 tokens, Base v1.0, synthetic input, blocks 0-4; repository head export vs working tree, two pairs"
+  },
+  "comfyui": {
+    "method": "fresh standalone Python process per variant calling the real ComfyUI nodes directly (not the HTTP prompt executor); Load Anima XDNA (Cache-backed), Turbo V1.1, EmptyCosmosLatentVideo with length 1, the same seed for every prompt, 4 Euler/simple steps, CFG 1; process memory sampled during each phase; run-0 decode includes VAE load",
+    "seed": 700755787614899,
+    "prompts": {
+      "positive": "a cheerful anime girl under cherry blossoms, detailed illustration, soft daylight",
+      "negative": "worst quality, low quality, blurry, jpeg artifacts"
+    },
+    "int8_768": {
+      "status": "passed",
+      "size": 768,
+      "backend": "air",
+      "profile": "int8-attn-l1k64-nq8pp",
+      "loader_s": 11.85,
+      "observer_errors": 0,
+      "runs": [
+        {
+          "sample_s": 48.02,
+          "decode_with_load_s": 3.79,
+          "latent_sha256": "0e1759f1e5c28a3d470e96c541fdbd9b398d0ec2643f46a7958082dbb371be1b",
+          "rgb_sha256": "6fe562466f637b8b3652df20e7b06201f8523d79084e2277ebf97fbd996628b4",
+          "runtime_calls": 4,
+          "first_call_total_ms": 16937.0,
+          "last_total_ms": 10042.4,
+          "last_dispatches": 672,
+          "last_h2d_bytes": 2980052992,
+          "last_d2h_bytes": 9160359936,
+          "last_resident_hits": 840,
+          "last_allocations": 0,
+          "last_error": null,
+          "forward_total_ms": [
+            16937.0,
+            10125.5,
+            10094.2,
+            10042.4
+          ],
+          "block_wall_ms": 46835.8,
+          "stage_ms": {
+            "attn1.int8_qkv_hidden_host_ms": 5.0,
+            "attn1.int8_out_hidden_host_ms": 5.6,
+            "attn2.int8_qkv_hidden_host_ms": 5.3,
+            "attn2.int8_out_hidden_host_ms": 5.9,
+            "int8_in.npu_run_ms": 2771.9,
+            "int8_in.hidden_host_ms": 12.0,
+            "int8_out.npu_run_ms": 2183.2,
+            "int8_out.hidden_host_ms": 98.0
+          }
+        },
+        {
+          "sample_s": 20.4,
+          "decode_with_load_s": 3.25,
+          "latent_sha256": "0e1759f1e5c28a3d470e96c541fdbd9b398d0ec2643f46a7958082dbb371be1b",
+          "rgb_sha256": "6fe562466f637b8b3652df20e7b06201f8523d79084e2277ebf97fbd996628b4",
+          "runtime_calls": 8,
+          "first_call_total_ms": 16937.0,
+          "last_total_ms": 4968.3,
+          "last_dispatches": 672,
+          "last_h2d_bytes": 2980052992,
+          "last_d2h_bytes": 9160359936,
+          "last_resident_hits": 840,
+          "last_allocations": 0,
+          "last_error": null,
+          "forward_total_ms": [
+            5051.1,
+            4964.1,
+            4984.2,
+            4968.3
+          ],
+          "block_wall_ms": 19720.2,
+          "stage_ms": {
+            "attn1.int8_qkv_hidden_host_ms": 769.1,
+            "attn1.int8_out_hidden_host_ms": 209.7,
+            "attn2.int8_qkv_hidden_host_ms": 449.3,
+            "attn2.int8_out_hidden_host_ms": 150.7,
+            "int8_in.npu_run_ms": 2353.5,
+            "int8_in.hidden_host_ms": 281.0,
+            "int8_out.npu_run_ms": 1559.1,
+            "int8_out.hidden_host_ms": 491.6,
+            "attn1.air_runner_ms": 4033.6,
+            "attn1.air_hidden_host_ms": 130.1,
+            "attn2.air_runner_ms": 1691.1,
+            "attn2.air_hidden_host_ms": 115.7
+          }
+        },
+        {
+          "sample_s": 20.44,
+          "decode_with_load_s": 3.26,
+          "latent_sha256": "0e1759f1e5c28a3d470e96c541fdbd9b398d0ec2643f46a7958082dbb371be1b",
+          "rgb_sha256": "6fe562466f637b8b3652df20e7b06201f8523d79084e2277ebf97fbd996628b4",
+          "runtime_calls": 12,
+          "first_call_total_ms": 16937.0,
+          "last_total_ms": 4978.7,
+          "last_dispatches": 672,
+          "last_h2d_bytes": 2980052992,
+          "last_d2h_bytes": 9160359936,
+          "last_resident_hits": 840,
+          "last_allocations": 0,
+          "last_error": null,
+          "forward_total_ms": [
+            4974.0,
+            4986.9,
+            5029.8,
+            4978.7
+          ],
+          "block_wall_ms": 19729.2,
+          "stage_ms": {
+            "attn1.int8_qkv_hidden_host_ms": 821.3,
+            "attn1.int8_out_hidden_host_ms": 214.3,
+            "attn2.int8_qkv_hidden_host_ms": 455.3,
+            "attn2.int8_out_hidden_host_ms": 156.3,
+            "int8_in.npu_run_ms": 2350.4,
+            "int8_in.hidden_host_ms": 279.1,
+            "int8_out.npu_run_ms": 1561.2,
+            "int8_out.hidden_host_ms": 488.2,
+            "attn1.air_runner_ms": 4037.2,
+            "attn1.air_hidden_host_ms": 130.0,
+            "attn2.air_runner_ms": 1694.0,
+            "attn2.air_hidden_host_ms": 120.9
+          }
+        }
+      ],
+      "memory_peaks": {
+        "decode_0": {
+          "working_set_gib": 9.41,
+          "private_gib": 7.53,
+          "minimum_system_available_gib": 5.85
+        },
+        "decode_1": {
+          "working_set_gib": 9.49,
+          "private_gib": 7.6,
+          "minimum_system_available_gib": 5.77
+        },
+        "decode_2": {
+          "working_set_gib": 9.48,
+          "private_gib": 7.59,
+          "minimum_system_available_gib": 5.78
+        },
+        "sample_0": {
+          "working_set_gib": 10.48,
+          "private_gib": 8.49,
+          "minimum_system_available_gib": 4.79
+        },
+        "sample_1": {
+          "working_set_gib": 9.63,
+          "private_gib": 7.65,
+          "minimum_system_available_gib": 5.64
+        },
+        "sample_2": {
+          "working_set_gib": 9.62,
+          "private_gib": 7.63,
+          "minimum_system_available_gib": 5.65
+        }
+      }
+    },
+    "int8_1024_reference": {
+      "status": "passed",
+      "size": 1024,
+      "backend": "air",
+      "profile": "int8-attn-l1k64-nq8pp",
+      "loader_s": 13.59,
+      "observer_errors": 0,
+      "runs": [
+        {
+          "sample_s": 76.11,
+          "decode_with_load_s": 9.69,
+          "latent_sha256": "0107a68286504e82851d9452240f3995a3d9ab0f48b0cc6ce228df2d66b102b0",
+          "rgb_sha256": "7bb6d1aeed05524df43f217df803465891af5b2bb9976ad01d1445f40e6dcfac",
+          "runtime_calls": 4,
+          "first_call_total_ms": 25535.9,
+          "last_total_ms": 16792.5,
+          "last_dispatches": 896,
+          "last_h2d_bytes": 4169138176,
+          "last_d2h_bytes": 12213813248,
+          "last_resident_hits": 1120,
+          "last_allocations": 0,
+          "last_error": null,
+          "forward_total_ms": [
+            25535.9,
+            16866.4,
+            16609.7,
+            16792.5
+          ],
+          "block_wall_ms": 75341.2,
+          "stage_ms": {
+            "attn1.int8_qkv_hidden_host_ms": 7.4,
+            "attn1.int8_out_hidden_host_ms": 8.9,
+            "attn2.int8_qkv_hidden_host_ms": 7.5,
+            "attn2.int8_out_hidden_host_ms": 8.9,
+            "int8_in.npu_run_ms": 3715.7,
+            "int8_in.hidden_host_ms": 154.4,
+            "int8_out.npu_run_ms": 2952.0,
+            "int8_out.hidden_host_ms": 17.9
+          }
+        },
+        {
+          "sample_s": 32.09,
+          "decode_with_load_s": 8.9,
+          "latent_sha256": "0107a68286504e82851d9452240f3995a3d9ab0f48b0cc6ce228df2d66b102b0",
+          "rgb_sha256": "7bb6d1aeed05524df43f217df803465891af5b2bb9976ad01d1445f40e6dcfac",
+          "runtime_calls": 8,
+          "first_call_total_ms": 25535.9,
+          "last_total_ms": 7908.4,
+          "last_dispatches": 896,
+          "last_h2d_bytes": 4169138176,
+          "last_d2h_bytes": 12213813248,
+          "last_resident_hits": 1120,
+          "last_allocations": 0,
+          "last_error": null,
+          "forward_total_ms": [
+            7959.6,
+            7895.4,
+            7993.4,
+            7908.4
+          ],
+          "block_wall_ms": 31409.7,
+          "stage_ms": {
+            "attn1.int8_qkv_hidden_host_ms": 1440.6,
+            "attn1.int8_out_hidden_host_ms": 341.8,
+            "attn2.int8_qkv_hidden_host_ms": 766.0,
+            "attn2.int8_out_hidden_host_ms": 265.4,
+            "int8_in.npu_run_ms": 3173.4,
+            "int8_in.hidden_host_ms": 390.9,
+            "int8_out.npu_run_ms": 1941.3,
+            "int8_out.hidden_host_ms": 833.6,
+            "attn1.air_runner_ms": 8522.8,
+            "attn1.air_hidden_host_ms": 211.3,
+            "attn2.air_runner_ms": 2208.7,
+            "attn2.air_hidden_host_ms": 251.4
+          }
+        },
+        {
+          "sample_s": 31.66,
+          "decode_with_load_s": 9.06,
+          "latent_sha256": "0107a68286504e82851d9452240f3995a3d9ab0f48b0cc6ce228df2d66b102b0",
+          "rgb_sha256": "7bb6d1aeed05524df43f217df803465891af5b2bb9976ad01d1445f40e6dcfac",
+          "runtime_calls": 12,
+          "first_call_total_ms": 25535.9,
+          "last_total_ms": 7887.9,
+          "last_dispatches": 896,
+          "last_h2d_bytes": 4169138176,
+          "last_d2h_bytes": 12213813248,
+          "last_resident_hits": 1120,
+          "last_allocations": 0,
+          "last_error": null,
+          "forward_total_ms": [
+            7673.2,
+            7873.9,
+            7901.9,
+            7887.9
+          ],
+          "block_wall_ms": 30988.3,
+          "stage_ms": {
+            "attn1.int8_qkv_hidden_host_ms": 1445.3,
+            "attn1.int8_out_hidden_host_ms": 341.2,
+            "attn2.int8_qkv_hidden_host_ms": 753.5,
+            "attn2.int8_out_hidden_host_ms": 269.9,
+            "int8_in.npu_run_ms": 3164.3,
+            "int8_in.hidden_host_ms": 386.6,
+            "int8_out.npu_run_ms": 1943.5,
+            "int8_out.hidden_host_ms": 826.8,
+            "attn1.air_runner_ms": 8501.3,
+            "attn1.air_hidden_host_ms": 219.8,
+            "attn2.air_runner_ms": 2225.6,
+            "attn2.air_hidden_host_ms": 248.3
+          }
+        }
+      ],
+      "memory_peaks": {
+        "decode_0": {
+          "working_set_gib": 11.27,
+          "private_gib": 10.18,
+          "minimum_system_available_gib": 4.01
+        },
+        "decode_1": {
+          "working_set_gib": 10.67,
+          "private_gib": 9.85,
+          "minimum_system_available_gib": 4.65
+        },
+        "decode_2": {
+          "working_set_gib": 10.57,
+          "private_gib": 9.66,
+          "minimum_system_available_gib": 4.78
+        },
+        "sample_0": {
+          "working_set_gib": 11.72,
+          "private_gib": 10.33,
+          "minimum_system_available_gib": 3.57
+        },
+        "sample_1": {
+          "working_set_gib": 10.34,
+          "private_gib": 9.67,
+          "minimum_system_available_gib": 4.96
+        },
+        "sample_2": {
+          "working_set_gib": 10.33,
+          "private_gib": 9.66,
+          "minimum_system_available_gib": 5.02
+        }
+      },
+      "latent_matches_2026_11_17_record": true
+    },
+    "air_bf16_768": {
+      "status": "passed",
+      "size": 768,
+      "backend": "air",
+      "profile": null,
+      "loader_s": 15.39,
+      "observer_errors": 0,
+      "runs": [
+        {
+          "sample_s": 82.81,
+          "decode_with_load_s": 12.12,
+          "latent_sha256": "6281c72c3f1a8368f70bb39791acb35aa73517ec4a4f138cc0c6162a61e6b8cb",
+          "rgb_sha256": "1872754ea1172cf5d27a7ded4341dff3c9a26f3d56eb813d2f4e0e3b165c802b",
+          "runtime_calls": 4,
+          "first_call_total_ms": 24199.3,
+          "last_total_ms": 19339.3,
+          "last_dispatches": 924,
+          "last_h2d_bytes": 4433379328,
+          "last_d2h_bytes": 11098128384,
+          "last_resident_hits": 1092,
+          "last_allocations": 0,
+          "last_error": null
+        },
+        {
+          "sample_s": 76.16,
+          "decode_with_load_s": 11.05,
+          "latent_sha256": "6281c72c3f1a8368f70bb39791acb35aa73517ec4a4f138cc0c6162a61e6b8cb",
+          "rgb_sha256": "1872754ea1172cf5d27a7ded4341dff3c9a26f3d56eb813d2f4e0e3b165c802b",
+          "runtime_calls": 8,
+          "first_call_total_ms": 24199.3,
+          "last_total_ms": 18891.6,
+          "last_dispatches": 924,
+          "last_h2d_bytes": 4433379328,
+          "last_d2h_bytes": 11098128384,
+          "last_resident_hits": 1092,
+          "last_allocations": 0,
+          "last_error": null
+        }
+      ],
+      "memory_peaks": {
+        "decode_0": {
+          "working_set_gib": 12.18,
+          "private_gib": 10.04,
+          "minimum_system_available_gib": 3.02
+        },
+        "decode_1": {
+          "working_set_gib": 12.21,
+          "private_gib": 10.08,
+          "minimum_system_available_gib": 2.98
+        },
+        "sample_0": {
+          "working_set_gib": 11.45,
+          "private_gib": 9.44,
+          "minimum_system_available_gib": 3.7
+        },
+        "sample_1": {
+          "working_set_gib": 11.93,
+          "private_gib": 9.95,
+          "minimum_system_available_gib": 3.27
+        }
+      }
+    },
+    "baseline_768": {
+      "status": "passed",
+      "size": 768,
+      "backend": "baseline",
+      "profile": null,
+      "loader_s": 16.01,
+      "observer_errors": 0,
+      "runs": [
+        {
+          "sample_s": 192.52,
+          "decode_with_load_s": 12.09,
+          "latent_sha256": "fac3d86dbeba7cccd7a593471797d12275af728e233f547c955017edbd6675f0",
+          "rgb_sha256": "b90ee211af10482c4c9c032fff9943f9402039d264274622c5b1ca336d1fefa8",
+          "runtime_calls": 4,
+          "first_call_total_ms": 58113.9,
+          "last_total_ms": 44531.6,
+          "last_dispatches": 1428,
+          "last_h2d_bytes": 23341301760,
+          "last_d2h_bytes": 41573941248,
+          "last_resident_hits": 1764,
+          "last_allocations": 0,
+          "last_error": null
+        }
+      ],
+      "memory_peaks": {
+        "decode_0": {
+          "working_set_gib": 12.99,
+          "private_gib": 11.12,
+          "minimum_system_available_gib": 2.5
+        },
+        "sample_0": {
+          "working_set_gib": 12.52,
+          "private_gib": 10.74,
+          "minimum_system_available_gib": 2.92
+        }
+      }
+    }
+  },
+  "quality_768": {
+    "method": "run 0 of each variant; decoded 768x768x3 8-bit RGB; NRMS relative to the reference image RMS; latent NRMS relative to the reference latent RMS",
+    "air_vs_baseline": {
+      "rgb_mae": 16.92,
+      "rgb_rms": 33.25,
+      "rgb_nrms_percent": 16.74,
+      "psnr_db": 17.69,
+      "identical_pixels_percent": 0.53,
+      "latent_nrms_percent": 30.09,
+      "latent_mae": 0.27
+    },
+    "int8_vs_air": {
+      "rgb_mae": 21.78,
+      "rgb_rms": 40.95,
+      "rgb_nrms_percent": 20.61,
+      "psnr_db": 15.89,
+      "identical_pixels_percent": 0.5,
+      "latent_nrms_percent": 39.14
+    },
+    "int8_vs_baseline": {
+      "rgb_mae": 21.51,
+      "rgb_nrms_percent": 19.72,
+      "psnr_db": 16.27
+    },
+    "visual_check": "all three images coherent; no tile seams or padding artifacts; composition matches, details differ"
+  },
+  "private_artifacts": {
+    "measurement_driver": {
+      "name": "measure_768.py",
+      "sha256": "c795019608072c755fd126d6424ae0c6e0537b63fb879eb12d341de31efcaa1e"
+    },
+    "committed": false,
+    "note": "results, latents, images and logs remain local"
+  },
+  "limits": [
+    "one machine, seed and prompt on battery power; no statistical claim",
+    "baseline chain and baseline ComfyUI prompt ran once each",
+    "synthetic chain input only; no real captured 2304-token fixture",
+    "no CFG > 1, Base in ComfyUI, LoRA, HTTP/UI executor or Comfy Desktop run at 768x768",
+    "only the nq8pp self2304 artifact was built and tested",
+    "the padded tail tile spends a full tile of Linear and query work on 256 real rows; 256-row kernels were not attempted"
+  ]
+}
