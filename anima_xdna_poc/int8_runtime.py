@@ -29,6 +29,7 @@ from .fused_attention import (
     quantize_reference,
 )
 from .int8_attention_runner import Int8QKVRunner
+from .int8_weights import projection, quant_rows
 
 
 PROFILE = "int8-attn-l1k64-nq8pp"
@@ -52,10 +53,11 @@ OVERLAP_DEFAULT = "1"
 # Distinct embedded timesteps whose AdaLN modulations stay cached (about 1 MB each at 28 blocks).
 ADALN_CACHE_TIMESTEPS = 32
 
-def quant_rows(tensor):
-    value = tensor.float()
-    scale = value.abs().amax(dim=1, keepdim=True).clamp_min(1e-12) / 127
-    return torch.round(value / scale).clamp_(-127, 127).to(torch.int8), scale
+def persistent_weights_enabled():
+    setting = os.environ.get("ANIMA_XDNA_INT8_WEIGHT_CACHE", "1")
+    if setting not in ("0", "1"):
+        raise ValueError("ANIMA_XDNA_INT8_WEIGHT_CACHE must be '0' or '1'")
+    return _runtime is not None and setting == "1"
 
 
 def bitwise_equal(got, expected):
@@ -296,7 +298,7 @@ class OptimizedInt8Runtime:
         """
         index, cache = self.current
         akey = artifact_key(self.mode, stage)
-        key = (akey, index, stage)
+        key = (akey, cache.manifest["cache_key"], index, stage)
         name, inner, columns = (
             ("ff.net.0.proj.weight", 2048, 8192) if stage == "in" else ("ff.net.2.weight", 8192, 2048)
         )
@@ -309,11 +311,8 @@ class OptimizedInt8Runtime:
         runner = self.int8_runners[akey]
         weight, output = self.int8_templates[akey]
         if key not in self.int8_scales:
-            packed = torch.cat([cache.tensor(f"{index}:{name}:k{k}")
-                                for k in range(0, inner, 2048)], dim=0)
-            q_weight, weight_scale = quant_rows(packed.T)
-            weight = q_weight.T.contiguous().numpy()
-            self.int8_scales[key] = weight_scale.T.contiguous()
+            q_weight, self.int8_scales[key] = projection(cache, index, name)
+            weight = q_weight.numpy()
         if stage == "in":
             if isinstance(value, QuantizedActivation):
                 q, row_scale = value.values, value.scales
@@ -450,10 +449,9 @@ class OptimizedInt8Runtime:
             return key, self.attention_weights.get(key), self.attention_scales[key]
         weights, scales = [], []
         for name in names:
-            packed = cache.tensor(f"{index}:{name}:k0")
-            quantized, scale = quant_rows(packed.T)
-            weights.append(quantized.T.contiguous().numpy())
-            scales.append(scale.T.contiguous())
+            quantized, scale = projection(cache, index, name)
+            weights.append(quantized.numpy())
+            scales.append(scale)
         self.attention_scales[key] = scales
         if self.verify_attention:
             self.attention_weights[key] = weights

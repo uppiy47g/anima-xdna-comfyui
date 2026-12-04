@@ -5254,6 +5254,40 @@ It expects the session's log and JSON names: `exact\run-w8c-1.log`, `base` and
 `exact` `run-<mode>-2.log` with `<mode>-2.json`, and `noadaln\run-w8c.log` with
 `w8c.json`.
 
+## Desktop persistent INT8 weights at 512, 768 and 1024 (2026-12-04)
+
+The cache-backed loader in the installed INT8/AIR profile now derives one
+resolution-independent cache from the verified native Turbo V1.1 BF16 entry.
+It writes 28 safetensors files in a temporary directory, then publishes them
+together. The 28 block files have the same hashes as the standalone INT8 cache
+experiment. The BF16 cache remains available for rollback. On a hit, startup
+verifies the parent and all derived block hashes but does not map the BF16
+payload for sampling. The loader owns copies of retained tensors rather than
+pinning whole safetensors mappings. Derived block identity is checked again
+when tensors are read. Effective block LoRAs use their original packed path.
+
+**Desktop A/B.** The same registered installation and saved cache-backed
+workflow were run headlessly on loopback, before and after deployment, in a
+fresh server process per mode. Each process generated one image at each size
+in ascending order: Turbo V1.1, seed `700755787614899`, batch 1, CFG 1, four
+Euler/simple steps, the same prompt and Qwen Image BF16+clfix VAE. RGB hashes
+are over the decoded 8-bit pixels, not the PNG container. Memory was read from
+the process listening on the server port, not the Windows venv launcher.
+Working set is sampled after the saved image, and peak working set is
+cumulative since process start. This is not a GPU/NPU memory measurement or
+a speed benchmark. All three decoded images matched their respective control
+pixel for pixel. Working set fell from 9.56 to 5.90 GiB (512), 9.59 to
+5.89 GiB (768), and 9.88 to 6.29 GiB (1024). Private bytes did not show a
+comparable reduction. See the [per-size memory and pixel hashes](evidence/desktop-int8-weights.json).
+
+**Reproduction.** With both caches already built, start the INT8 instance
+with `ANIMA_XDNA_INT8_WEIGHT_CACHE=0` for the BF16-backed control. Queue the
+fixed-seed workflow at 512, 768 and 1024, changing both latent dimensions.
+Restart with the override removed and repeat the same order. Check for
+`verified INT8 weight cache hit`, compare decoded RGB and record server
+process memory immediately after each prompt completes. No workflow edits
+are needed to select the cache.
+
 ## Public verification ladder
 
 Set placeholders only in the current shell; do not commit paths or captures.

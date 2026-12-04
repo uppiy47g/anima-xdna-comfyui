@@ -1671,7 +1671,7 @@ class PackedWeightCache:
                 shutil.rmtree(temporary)
             raise
 
-    def open(self, rebuild: bool = False) -> CacheStatus:
+    def open(self, rebuild: bool = False, *, map_payload: bool = True) -> CacheStatus:
         status = self.ensure(rebuild)
         if not self.enabled:
             return status
@@ -1751,6 +1751,11 @@ class PackedWeightCache:
                 )
             else:
                 _VERIFIED_PAYLOADS.mark_verified(identity)
+        if not map_payload:
+            self.release_mapping()
+            self._mapping_released = True
+            self.status = status
+            return status
         self._lease = _VERIFIED_PAYLOADS.acquire(identity)
         self._mapped = self._lease.mapped
         elapsed = (time.perf_counter() - started) * 1000

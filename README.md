@@ -526,6 +526,11 @@ INT8/AIR artifacts, including the `self2304` and `self4096` AIR artifacts
 for 768x768 and 1024x1024, the four prebuilt host-kernel DLLs, and the
 profile launcher.
 
+The cache-backed loader uses one [persistent INT8 weight cache](docs/comfy-desktop.md#persistent-int8-weights)
+for native Turbo V1.1 at all three resolutions. The first use needs about 2 GiB
+of additional disk space; set `ANIMA_XDNA_INT8_WEIGHT_CACHE=0` to keep the
+original BF16 packed-weight path.
+
 Stop ComfyUI, open PowerShell in the custom-node checkout, and run:
 
 ```powershell

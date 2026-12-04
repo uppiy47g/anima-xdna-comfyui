@@ -126,6 +126,19 @@ equivalent to the standard BF16 path. To use the standard path instead,
 reproduce its launcher settings, omit the INT8 profile and VAE opt-in, and
 select `baseline` attention (or separately provision experimental AIR).
 
+### Persistent INT8 weights
+
+With this profile, **Load Anima XDNA (Cache-backed)**
+builds an INT8 weight cache for the unmodified native BF16 Turbo V1.1 checkpoint.
+The same weights serve 512x512, 768x768 and 1024x1024. The first load needs about
+2 GiB of extra disk space next to the BF16 packed payload. Subsequent loads
+verify the source and both caches, but do not map the BF16 packed weights for
+sampling. Look for `built INT8 weight cache` or `verified INT8 weight cache hit`
+in the console. Standard profiles, other checkpoints and effective block LoRAs
+keep their existing weight path. To switch this instance back without deleting
+either cache, set `ANIMA_XDNA_INT8_WEIGHT_CACHE=0` and restart. For a reported
+checksum failure use the loader's `rebuild_cache` once, then turn it off.
+
 ## Models, input and output
 
 In **Manage > Storage**, use the same model directories as the working

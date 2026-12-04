@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import time
-from typing import Callable, Optional
+from typing import Callable, Optional, Union
 
 import torch
 
@@ -20,6 +20,7 @@ from .block_checkpoint import (
 from .errors import NumericalMismatch, UnsupportedTensor
 from .xdna import ResidentXDNASession
 from .weight_cache import CacheStatus, PackedWeightCache
+from .int8_weights import Int8WeightCache, open_int8_weights
 
 
 @dataclass(frozen=True)
@@ -90,7 +91,7 @@ class AnimaXDNAChainRuntime:
         self.effective_tensor_provider = effective_tensor_provider
         self._weights: dict[int, AnimaBlockWeights] = {}
         self._session: Optional[ResidentXDNASession] = None
-        self._packed_cache: Optional[PackedWeightCache] = None
+        self._packed_cache: Optional[Union[PackedWeightCache, Int8WeightCache]] = None
         self.cache_status: Optional[CacheStatus] = None
         self._fixture_captured = False
         air_directory = os.environ.get("ANIMA_XDNA_AIR_ATTENTION_DIR", "").strip()
@@ -121,8 +122,8 @@ class AnimaXDNAChainRuntime:
     def is_open(self) -> bool:
         return self._session is not None
 
-    def prepare_weight_cache(self) -> Optional[CacheStatus]:
-        self._ensure_packed_cache(0, 28)
+    def prepare_weight_cache(self, *, int8_weights: bool = False) -> Optional[CacheStatus]:
+        self._ensure_packed_cache(0, 28, int8_weights=int8_weights)
         return self.cache_status
 
     @property
@@ -166,7 +167,7 @@ class AnimaXDNAChainRuntime:
     def __exit__(self, exc_type, exc_value, traceback):
         self.close()
 
-    def _ensure_packed_cache(self, start: int, end: int) -> None:
+    def _ensure_packed_cache(self, start: int, end: int, *, int8_weights: bool = False) -> None:
         if not self.weight_cache_enabled:
             return
         if self._packed_cache is not None:
@@ -179,10 +180,13 @@ class AnimaXDNAChainRuntime:
             self.cache_dir,
             effective_tensor_provider=self.effective_tensor_provider,
         )
-        self.cache_status = cache.open(self.rebuild_cache)
+        if int8_weights and self.effective_tensor_provider is None:
+            self._packed_cache, self.cache_status = open_int8_weights(cache, self.rebuild_cache)
+        else:
+            self.cache_status = cache.open(self.rebuild_cache)
+            self._packed_cache = cache
         cache.effective_tensor_provider = None
         self.effective_tensor_provider = None
-        self._packed_cache = cache
 
     def weights(self, index: int, source: bool = False) -> AnimaBlockWeights:
         if not 0 <= index < 28:
