@@ -5140,6 +5140,120 @@ python prof_report.py w8c w8
 python w8c_report.py
 ```
 
+## Exact host reductions in the 512x512 W8A8 path (2026-12-04)
+
+Revision `8c1fdca` implements the three exact candidates from the
+[warm W8A8 profile](#warm-w8a8-profile-at-512x512) in `anima_xdna_poc`. See
+the [machine-readable evidence](evidence/exact-cpu-reductions.json).
+
+**The warm four-step 512x512 sample fell from 5.98 to 5.01 s (-16%) on the
+production BF16 packed cache, and from 5.94 to 5.00 s with the experimental
+INT8 cache. Every process and warm repeat kept latent `4e4de447...` and RGB
+`13999516...`.** The first sample after load fell from 16.95 to 15.79 s and
+from 13.64 to 12.23 s.
+
+**Changes.**
+
+- *AIR attention through resident buffers at 512x512.* With a single
+  1,024-row query tile, the `int8-attn` modes called `AIRAttention.run`. That
+  copied Q/K/V into staging buffers, checked every input and the output for
+  non-finite values and cloned the output. Now
+  `FusedAttention.prepare(out=...)` writes the prepared Q/K/V straight into
+  the buffers that `AIRAttention.resident`, `start` and `finish` already use
+  at 1024x1024. This is the same path the tiled code takes. Skipping the
+  finiteness checks relies on the same argument: `prepare` and the head-major
+  quantizer reject non-finite values. The first-forward boundary checks still
+  compare the prepared tensors bit for bit. Each runner gets two resident
+  output slots, about 8 MB.
+- *AdaLN timestep cache.* The SiLU and AdaLN GEMV pair depend only on the
+  timestep embedding and the block's AdaLN weights. `OptimizedInt8Runtime`
+  now keeps each block's modulation, keyed on the packed-cache key and the
+  embedding's exact bytes. A repeated timestep, as in a later generation with
+  the same steps and scheduler, reuses the earlier tensor. `+0.0` and `-0.0`
+  are distinct keys. The cache is an LRU of 32 timesteps. Each timestep holds
+  84 BF16 `[1,6144]` tensors, about 1 MiB, so the cache uses at most about
+  33 MiB. The first generation after load computes every entry.
+- *Memoized `block_weights`.* `PackedWeightCache` indexes manifest records by
+  identifier instead of scanning all 644 records on each lookup. It also
+  keeps each block's meta tensors and norm copies, instead of rebuilding them
+  on every forward. The index is rebuilt when the manifest changes, and the
+  memo is dropped when the cache is closed or its mapping is released.
+
+**Profile.** Warm medians per four-step sample, ms, summed over 4 forwards x
+28 blocks. One process per column; the INT8 cache columns isolate the AIR
+change by also running `8c1fdca` with `ADALN_CACHE_TIMESTEPS = 0`:
+
+| Stage | INT8 cache, `d9f3812` | INT8 cache, no AdaLN cache | INT8 cache, `8c1fdca` | BF16 cache, `d9f3812` | BF16 cache, `8c1fdca` |
+|---|---:|---:|---:|---:|---:|
+| **Sampler** | **5,943.2** | **5,153.9** | **5,002.3** | **5,983.1** | **5,008.1** |
+| AIR attention stage | 1,617.3 | 918.3 | 914.0 | 1,598.7 | 917.8 |
+| Of which inner AIR runner | 1,034.1 | 915.9 | 911.7 | 1,038.3 | 915.4 |
+| Of which wrapper residual | 582.0 | 2.4 | 2.3 | 563.4 | 2.4 |
+| Host `qkv_prepare` | 309.5 | 276.4 | 285.0 | 313.8 | 285.6 |
+| Host AdaLN linear pairs + SiLU | 226.1 | 190.8 | 0 | 194.2 | 0 |
+| Host LayerNorm, modulation and quantize | 245.0 | 336.4 | 354.9 | 251.0 | 365.0 |
+| NPU stages | 4,120.3 | 3,404.8 | 3,413.0 | 4,100.0 | 3,410.7 |
+| Host stages | 1,243.1 | 1,230.9 | 1,063.5 | 1,207.0 | 1,106.3 |
+| Block overhead outside stage timers | 231.9 | 107.6 | 99.6 | 211.2 | 104.4 |
+| `block_weights` gap per forward | 0.8 | 0.7 | 0.7 | 23.0 | 0.9 |
+
+By sampler medians, the AIR change saves 789 ms and the AdaLN cache 152 ms
+with the INT8 cache. The block-weight memo closes the 22 ms per forward gap
+that separated the two caches, so they now run within 6 ms of each other. The
+first `8c1fdca` INT8-cache process, not in the table, gave a 4.95 s median.
+
+The [unexplained wrapper residual](#air-attention-schedule-scale-out-kv-buffering-and-a-16-core-column-split-2026-11-06)
+of 2.4-2.6 ms per call is gone: 0.01 ms per call remains. The inner runner
+also fell by 0.5 ms per call because it no longer copies its inputs. In
+exchange, `LayerNorm, modulation and quantize` grew by 91-114 ms (0.3 ms per
+call) in every `8c1fdca` process, including the one without the AdaLN cache.
+So the growth follows the AIR change, not the removed GEMV. The cause was not
+found. A standalone probe showed no page faults in `F.layer_norm`, and its time
+grew after unrelated memory traffic. That points to cache locality, but this
+was not shown in the real process.
+
+**Memory.** The peak working set is reached while loading and did not change:
+4.86 GiB with the INT8 cache and 8.95 GiB with the BF16 cache. After six warm
+samples, the INT8 cache processes held 3.66 GiB working set and 4.96 GiB
+private, down from 4.11 and 5.45 GiB. The BF16 cache processes held 7.70 and
+5.33 GiB, up from 7.51 and 5.15 GiB. These are single processes per variant,
+and the differences were not attributed.
+
+**Limits.** One prompt, seed and resolution, at batch 1 and CFG 1. With CFG,
+both batch items of a step share one timestep embedding, so the second would
+hit the AdaLN cache within the same forward; this was not measured. The runs
+were sequential, one process per variant, not interleaved. Order: `8c1fdca`
+INT8, `d9f3812` INT8, `8c1fdca` BF16, `d9f3812` BF16, `8c1fdca` INT8,
+`8c1fdca` INT8 without the AdaLN cache. The NPU-idle argument of the earlier
+profile still holds: at 512x512, the remaining host stages run while the NPU
+waits.
+
+**Reproduction.** The source-only session artifact `exact-cpu-reductions.zip`
+(hash in the evidence) holds the
+[INT8 cache experiment](#persistent-int8-w8a8-weight-cache-and-warm-512x512-profile-2026-12-04)'s
+harness: `sample.py`, `sample_w8c.py`, `w8_cache.py`, `w4_cache.py` and
+`w4_hw.py`. It adds a `prof_report.py` that counts the resident-path
+`.air_runner_ms` timers, and `exact_report.py`. Create three sibling
+directories, `base`, `noadaln` and `exact`. Each holds the extracted
+archive plus `anima_xdna_poc` (with its built DLLs) and `comfyui_xdna_nodes`,
+from `d9f3812`, from `8c1fdca` with `ADALN_CACHE_TIMESTEPS = 0`, and from
+`8c1fdca`. Use the INT4 experiment's environment variables. Then, from each
+directory:
+
+```powershell
+$env:W8_REPEATS = '6'
+foreach ($mode in 'w8c','w8') {
+    python sample.py $mode *> "run-$mode.log"
+    if ($LASTEXITCODE) { throw "Generation or hash gate failed: $mode" }
+}
+python prof_report.py w8c w8
+```
+
+The `noadaln` directory needs only `w8c`. Run `exact_report.py` from `exact`.
+It expects the session's log and JSON names: `exact\run-w8c-1.log`, `base` and
+`exact` `run-<mode>-2.log` with `<mode>-2.json`, and `noadaln\run-w8c.log` with
+`w8c.json`.
+
 ## Public verification ladder
 
 Set placeholders only in the current shell; do not commit paths or captures.
