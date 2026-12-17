@@ -7,8 +7,8 @@ uses pinned MIT-licensed upstream AIE microkernels, not Triton lowering.
 Two schedules share the microkernels. ``base`` uses 4 query cores per head
 with a broadcast Q tile. ``nq8pp`` uses 8 query cores per head, direct Q
 tiles, separate K/V core buffers and column-split output buffers; it is the
-schedule used for the 2304-key (768x768) and 4096-key (1024x1024)
-self-attention artifacts.
+schedule used for the 1536-key (512x768/768x512), 2048-key (512x1024/1024x512),
+2304-key (768x768), 3072-key (768x1024/1024x768) and 4096-key (1024x1024) artifacts.
 """
 
 import argparse
@@ -19,7 +19,7 @@ from pathlib import Path
 import subprocess
 import time
 
-from anima_xdna_poc.air_attention import AIRAttention, AttentionShape
+from anima_xdna_poc.air_attention import AIRAttention, ATTENTION_KEYS, AttentionShape
 
 UPSTREAM_COMMIT = "508ca731ef0384fd3729ac1688e0b5d9a0ef5efe"
 SOURCE_URL = (
@@ -416,7 +416,7 @@ def compile_attention(shape, work_dir, source_dir):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--keys", type=int, choices=(512, 1024, 2304, 4096), required=True)
+    parser.add_argument("--keys", type=int, choices=ATTENTION_KEYS, required=True)
     parser.add_argument("--parallel-heads", type=int, choices=(1, 2), default=2)
     parser.add_argument(
         "--schedule", choices=("base", "nq8pp"), default="base",

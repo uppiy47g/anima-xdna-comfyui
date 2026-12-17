@@ -1262,7 +1262,7 @@ class ComfyUIXDNAWrapperTests(unittest.TestCase):
         ):
             LoadAnimaBF16().load("anima.safetensors")
 
-    def test_forward_maps_768_and_1024_latents_to_tiled_token_chains(self):
+    def test_forward_maps_supported_latent_grids_to_token_chains(self):
         from types import SimpleNamespace
 
         from anima_xdna_poc.block import rotary_embedding
@@ -1296,8 +1296,12 @@ class ComfyUIXDNAWrapperTests(unittest.TestCase):
         runtime = SharedRuntime(Path("fixture.safetensors"))
         model = FakeAnima()
         context = torch.zeros(2, 512, 1024)
-        for side, tokens in ((128, 4096), (96, 2304)):
-            with self.subTest(latent=side):
+        for height, width, tokens in (
+            (64, 64, 1024), (96, 64, 1536), (64, 96, 1536),
+            (128, 64, 2048), (64, 128, 2048), (96, 96, 2304),
+            (128, 96, 3072), (96, 128, 3072), (128, 128, 4096),
+        ):
+            with self.subTest(height=height, width=width):
                 chain_runtime = mock.Mock(config=config, cache_status=None)
                 chain_runtime.run_range.side_effect = lambda inputs: SimpleNamespace(
                     output=inputs.hidden_states + 1,
@@ -1309,22 +1313,28 @@ class ComfyUIXDNAWrapperTests(unittest.TestCase):
                     runtime, "open", return_value=chain_runtime
                 ), mock.patch.object(runtime, "_interrupt"):
                     output = runtime.forward(
-                        model, torch.zeros(2, 16, 1, side, side), torch.ones(2), context
+                        model, torch.zeros(2, 16, 1, height, width), torch.ones(2), context
                     )
                     with self.assertRaisesRegex(UnsupportedTensor, "768x768"):
                         runtime.forward(
                             model, torch.zeros(1, 16, 1, 80, 80), torch.ones(1), context[:1]
                         )
-                self.assertEqual(tuple(output.shape), (2, 16, 1, side, side))
+                    with self.assertRaisesRegex(UnsupportedTensor, "1024x512"):
+                        runtime.forward(
+                            model, torch.zeros(1, 16, 1, 32, 256), torch.ones(1), context[:1]
+                        )
+                self.assertEqual(tuple(output.shape), (2, 16, 1, height, width))
                 calls = chain_runtime.run_range.call_args_list
                 self.assertEqual(len(calls), 2)
                 inputs = calls[0].args[0]
                 self.assertEqual(tuple(inputs.hidden_states.shape), (1, tokens, 2048))
-                expected_cos, expected_sin = rotary_embedding(config, tokens)
+                expected_cos, expected_sin = rotary_embedding(
+                    config, tokens, grid_shape=(height // 2, width // 2)
+                )
                 self.assertTrue(torch.equal(inputs.image_rotary_emb[0], expected_cos))
                 self.assertTrue(torch.equal(inputs.image_rotary_emb[1], expected_sin))
                 residual = seen["residual"]
-                self.assertEqual(tuple(residual.shape), (2, 1, side // 2, side // 2, 2048))
+                self.assertEqual(tuple(residual.shape), (2, 1, height // 2, width // 2, 2048))
                 self.assertTrue(
                     torch.equal(
                         residual[0].reshape(1, tokens, 2048).to(torch.bfloat16),

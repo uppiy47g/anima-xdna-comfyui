@@ -1,0 +1,253 @@
+{
+  "date": "2026-12-13",
+  "status": "measured_comfyui_int8_npu_generation",
+  "configuration": {
+    "target": "npu2",
+    "model": "Anima Turbo V1.1",
+    "loader": "LoadAnimaXDNACache",
+    "profile": "int8-attn-l1k64-nq8pp",
+    "attention_backend": "air_experimental",
+    "vae": "qwen_image_vae.safetensors",
+    "bf16_vae_clfix": true,
+    "comfyui_version": "0.38.0",
+    "python_version": "3.13.9",
+    "torch_version": "2.14.1+cpu",
+    "steps": 4,
+    "cfg": 1,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "seed": 314159265,
+    "positive": "a peaceful mountain village beside a turquoise lake, cherry blossom trees, detailed watercolor illustration, soft morning light, portrait composition",
+    "negative": ""
+  },
+  "portrait": {
+    "width": 512,
+    "height": 768,
+    "latent_shape": [1, 16, 1, 96, 64],
+    "rope_grid_height_width": [48, 32],
+    "image_tokens": 1536,
+    "token_tile_rows": [1024, 512],
+    "tail_padding_rows": 512,
+    "all_latents_finite": true,
+    "repeat_latent_bitwise_equal": true,
+    "repeat_image_pixel_equal": true,
+    "latent_float32_sha256": "2c921d105008e19c86837058fbb354e8bc175bf2ac91f5cecd1eb34d8022ddd1",
+    "rgb_sha256": "a94ce63135cda2be6386add2aee80c164ddde07a8b585121d3d72d32d4464100"
+  },
+  "runs": [
+    {
+      "label": "portrait-first",
+      "width": 512,
+      "height": 768,
+      "status": "success",
+      "comfyui_prompt_seconds": 50.16,
+      "wrapper_calls_cumulative": 4,
+      "last_forward_npu_dispatches": 448
+    },
+    {
+      "label": "portrait-repeat",
+      "width": 512,
+      "height": 768,
+      "status": "success",
+      "comfyui_prompt_seconds": 12.99,
+      "wrapper_calls_cumulative": 8,
+      "last_forward_npu_dispatches": 448
+    },
+    {
+      "label": "square-512",
+      "width": 512,
+      "height": 512,
+      "status": "success",
+      "comfyui_prompt_seconds": 7.02,
+      "wrapper_calls_cumulative": 12,
+      "last_forward_npu_dispatches": 224,
+      "latent_float32_sha256": "dd5ddd370ecae34ba5e2d1ac29b327551d12ce2943abec38b36c6db505f6d59d",
+      "rgb_sha256": "7c8a3bc93fb12ead07a7d4fdde879808a908c2d7d69383a3bf8ace93f1375f9f"
+    },
+    {
+      "label": "square-768",
+      "width": 768,
+      "height": 768,
+      "status": "success",
+      "comfyui_prompt_seconds": 18.17,
+      "wrapper_calls_cumulative": 16,
+      "last_forward_npu_dispatches": 672,
+      "latent_float32_sha256": "751e0ee1353707889542517619d424a9b17e91455a94dde1613ca1a7061bc54a",
+      "rgb_sha256": "581ef317c3d9ea3931b899d69e8748b0db072eb72e79ba0e10604192fd7524f1"
+    }
+  ],
+  "air_artifact": {
+    "name": "self1536",
+    "schedule": "nq8pp",
+    "keys": 1536,
+    "queries": 1024,
+    "query_cores": 8,
+    "parallel_heads": 2,
+    "compile_wall_ms": 52247.79460000002,
+    "elf_bytes": 721040,
+    "elf_sha256": "5f7053940738490c323bcb884222ab588201b358acb70b5aaa875416158cfe30",
+    "module_sha256": "93c718be8a30525dbe7d0c6e1f3883046381cceaccd926a45e555fff642beb63",
+    "upstream_commit": "508ca731ef0384fd3729ac1688e0b5d9a0ef5efe"
+  },
+  "validation": {
+    "cpu_tests_run": 155,
+    "cpu_tests_skipped": 5,
+    "cpu_tests_failed": 0,
+    "air_module_verification": "passed_in_existing_compiler_environment",
+    "harness_sha256": "78005832e62be48716e0bc78a99bfdbe4dc6cb8e5b6b252701d636fcd6773d93",
+    "transport": "local_comfyui_http_api",
+    "sampler_cache_bypassed": true,
+    "runtime_errors": false,
+    "installed_sources_backed_up": true
+  },
+  "rectangular_extension": {
+    "date": "2026-12-13",
+    "status": "measured_comfyui_int8_npu_generation",
+    "configuration_overrides": {
+      "positive": "a peaceful mountain village beside a turquoise lake, cherry blossom trees, detailed watercolor illustration, soft morning light"
+    },
+    "configuration_note": "All other settings inherit the top-level configuration. Each size ran twice in the order below in a fresh ComfyUI process.",
+    "cases": [
+      {
+        "width": 768,
+        "height": 512,
+        "latent_shape": [1, 16, 1, 64, 96],
+        "rope_grid_height_width": [32, 48],
+        "image_tokens": 1536,
+        "artifact": "self1536",
+        "comfyui_prompt_seconds": [42.47, 13.51],
+        "wrapper_calls_cumulative": [4, 8],
+        "last_forward_npu_dispatches": [448, 448],
+        "latent_float32_sha256": "4d16c0edb58e7a34d678bab5f9609134f05aa12b35980ca138c9a2a5b24000a8",
+        "rgb_sha256": "55111614c2200b0087ef82f4b13cfdb4ddad12f6efc77313763def14b89c1288"
+      },
+      {
+        "width": 768,
+        "height": 1024,
+        "latent_shape": [1, 16, 1, 128, 96],
+        "rope_grid_height_width": [64, 48],
+        "image_tokens": 3072,
+        "artifact": "self3072",
+        "comfyui_prompt_seconds": [22.42, 21.68],
+        "wrapper_calls_cumulative": [12, 16],
+        "last_forward_npu_dispatches": [672, 672],
+        "latent_float32_sha256": "7acb7be9e1f6196e61ec476d57fcd6df029c7ece4b23ffb3f99562dece9d8aeb",
+        "rgb_sha256": "0a96dc5915f8ced7a260356aacc6ea00eb45513ee1404fa00daa3920252fc6fe"
+      },
+      {
+        "width": 1024,
+        "height": 768,
+        "latent_shape": [1, 16, 1, 96, 128],
+        "rope_grid_height_width": [48, 64],
+        "image_tokens": 3072,
+        "artifact": "self3072",
+        "comfyui_prompt_seconds": [22.29, 22.03],
+        "wrapper_calls_cumulative": [20, 24],
+        "last_forward_npu_dispatches": [672, 672],
+        "latent_float32_sha256": "9175573af1c71d822af9083cf40aa91af228301744561172f46e3293cc2892ec",
+        "rgb_sha256": "293fc9e92981017d7a338b96cc1295427b56e3430a731717ad4fb4f8b003d468"
+      }
+    ],
+    "all_six_prompts_succeeded": true,
+    "all_latents_finite": true,
+    "all_repeat_latents_bitwise_equal": true,
+    "all_repeat_images_pixel_equal": true,
+    "sampler_cache_bypassed": true,
+    "runtime_errors": false,
+    "air_artifact": {
+      "name": "self3072",
+      "schedule": "nq8pp",
+      "keys": 3072,
+      "queries": 1024,
+      "query_cores": 8,
+      "parallel_heads": 2,
+      "compile_wall_ms": 25755.185299999994,
+      "elf_bytes": 721040,
+      "elf_sha256": "5436ce3400555c8208d6a3b8dffac7c4222c3aa1b5a5ab7d9c92de3caa819ef2",
+      "module_sha256": "d4b1cc8a269cbac39189cbf44b3cba5ccb2ff87b147520f7da54e37f1d6dc0a2",
+      "upstream_commit": "508ca731ef0384fd3729ac1688e0b5d9a0ef5efe"
+    },
+    "validation": {
+      "cpu_tests_run": 155,
+      "cpu_tests_skipped": 5,
+      "cpu_tests_failed": 0,
+      "air_module_verification": "passed_in_existing_compiler_environment",
+      "harness_sha256": "9f16d1b58b52ca90423545d03e1e63fc9a5de75a698eeccdadc85b27d2b1b304",
+      "prompt_template_sha256": "064aadcf988ae985773f5cf5e64a8813aed0d104c796767e9f4691f3011e46a4",
+      "installed_sources_backed_up": true
+    },
+    "limitations": [
+      "One prompt and seed per size; no quality-equivalence claim or BF16/FP32 control comparison.",
+      "Prompt timings include executed loading, sampling, decoding and saving, and are observations rather than controlled benchmark medians.",
+      "Only the first 768x512 prompt includes initial model loading and the first four boundary-checked forwards; later cases reuse the process and model caches.",
+      "No CFG > 1, LoRA or additional model hardware tests in this extension.",
+      "self1536 and self3072 are separate local artifacts and are not included in the alpha.4 bundle."
+    ]
+  },
+  "aspect_2_1": {
+    "date": "2026-12-17",
+    "configuration_note": "Same as rectangular_extension. Per size: text-to-image, forced repeat, then VAEEncode of the first output with denoise 0.5.",
+    "image_tokens": 2048,
+    "token_tile_rows": [1024, 1024],
+    "cases": [
+      {
+        "width": 512,
+        "height": 1024,
+        "latent_shape": [1, 16, 1, 128, 64],
+        "rope_grid_height_width": [64, 32],
+        "comfyui_prompt_seconds": [46.94, 13.34, 15.18],
+        "wrapper_calls_cumulative": [4, 8, 12],
+        "last_forward_npu_dispatches": [448, 448, 448],
+        "latent_float32_sha256": "a5bc2ceb7043e0f860b8ce7341b54610180bdd4b24309016a0146a6b47ae3196",
+        "rgb_sha256": "abaf332910009cd241dc0db3e954908738b1f5679450b9fabae7122b36850150",
+        "i2i_latent_float32_sha256": "fbf0db3dc2e5d6cbf1ce3db934758ce710fb0f596fb3a5a0b9c2e8af5c004eb2",
+        "i2i_rgb_sha256": "5e1856440ac48a71d52e19caa6ed04689aa37b13cd6fad2b1823ab8f33bf43df"
+      },
+      {
+        "width": 1024,
+        "height": 512,
+        "latent_shape": [1, 16, 1, 64, 128],
+        "rope_grid_height_width": [32, 64],
+        "comfyui_prompt_seconds": [13.34, 13.16, 15.18],
+        "wrapper_calls_cumulative": [16, 20, 24],
+        "last_forward_npu_dispatches": [448, 448, 448],
+        "latent_float32_sha256": "32f906028a6d192c0f963182e41bedaf01bcfb3b61c84de65e6c0f9a24088682",
+        "rgb_sha256": "034780386eb68fbe46f6af83b2afdde7dc9b72fb7ad8955d8f7558428e202c08",
+        "i2i_latent_float32_sha256": "9e526cf5602c8ceff3a4fe6b7c8d0a9a89cb7b6028b3e81bd5517a7e5a3116f6",
+        "i2i_rgb_sha256": "8ddb363d1ef4ab74f5ab7cc86a1a1557739952a29e6963e8e3220ad662020157"
+      }
+    ],
+    "air_artifact": {
+      "name": "self2048",
+      "schedule": "nq8pp",
+      "keys": 2048,
+      "queries": 1024,
+      "query_cores": 8,
+      "parallel_heads": 2,
+      "compile_wall_ms": 30102.74049999998,
+      "elf_bytes": 721040,
+      "elf_sha256": "3cf4ea45de44c2fed31ccae262541714e0ee0415cd33b4bea1ae780bc3d87b70",
+      "module_sha256": "52f139a0bd83aa8e37ce179021428088a483a3c87c51d376ab6f83dc04b72dcb",
+      "upstream_commit": "508ca731ef0384fd3729ac1688e0b5d9a0ef5efe"
+    },
+    "validation": {
+      "all_latents_finite": true,
+      "text_to_image_repeat_latents_bitwise_equal": true,
+      "text_to_image_repeat_images_pixel_equal": true,
+      "runtime_errors": false,
+      "air_module_verification": "passed_in_existing_compiler_environment",
+      "harness_sha256": "8281183b6b208d6c56c8114388ab52ce80a32c28d94fa5b9d3b1a94f1b563809",
+      "prompt_template_sha256": "064aadcf988ae985773f5cf5e64a8813aed0d104c796767e9f4691f3011e46a4"
+    }
+  },
+  "limitations": [
+    "One prompt and seed on one machine; timings are single observations, not benchmark medians.",
+    "Prompt timing includes executed loading, sampling, decoding and saving; later prompts reuse models and caches.",
+    "Portrait repeat was forced to resample, including after the first four boundary-checked forwards.",
+    "Square cases demonstrate successful generation after the update, not equality to pre-update captures.",
+    "No baseline BF16 or AIR-only portrait generation, CFG > 1, LoRA, other model or 1024x1024 hardware run in this experiment.",
+    "AIR and INT8 are not quality-equivalent to the original BF16/FP32 path.",
+    "The alpha.4 bundle does not contain self1536; the new artifact was separately built and installed.",
+    "Local paths, binary artifacts, images, latents and the private driver are not committed."
+  ]
+}

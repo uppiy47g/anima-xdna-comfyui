@@ -1893,6 +1893,22 @@ class AnimaBlockUnitTests(unittest.TestCase):
         self.assertTrue(torch.equal(cos[0], torch.ones(12)))
         self.assertTrue(torch.equal(sin[0], torch.zeros(12)))
 
+    def test_rectangular_rope_preserves_height_width_coordinates(self):
+        config = _tiny_block_config()
+        square = rotary_embedding(config, 64 * 64)
+        explicit_square = rotary_embedding(config, 64 * 64, grid_shape=(64, 64))
+        for reference, explicit in zip(square, explicit_square):
+            self.assertTrue(torch.equal(reference, explicit))
+        for height, width in ((48, 32), (32, 48), (64, 32), (32, 64), (64, 48), (48, 64)):
+            with self.subTest(height=height, width=width):
+                rectangular = rotary_embedding(config, height * width, grid_shape=(height, width))
+                for reference, actual in zip(square, rectangular):
+                    expected = reference.reshape(64, 64, 12)[:height, :width].reshape(height * width, 12)
+                    self.assertTrue(torch.equal(actual, expected))
+        for grid in ((32, 32), (0, 32), (-48, -32), (48,), (1, 48, 32), (48.0, 32)):
+            with self.subTest(grid=grid), self.assertRaisesRegex(UnsupportedTensor, "RoPE grid"):
+                rotary_embedding(config, 1536, grid_shape=grid)
+
     def test_zero_projection_block_preserves_residual(self):
         config = _tiny_block_config()
         weights = AnimaBlockWeights(
