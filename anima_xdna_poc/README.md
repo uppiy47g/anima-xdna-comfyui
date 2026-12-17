@@ -590,8 +590,9 @@ CPU-versus-NPU chain validation use the selected NPU backend; the CPU oracle
 never uses AIR.
 
 AIR is fixed to batch 1, 512 context tokens and 16 heads of depth 128, with
-1024 image tokens (512x512 output), 2304 image tokens (768x768 output) or
-4096 image tokens (1024x1024 output, below). Masks, unsupported shapes,
+1024 image tokens (512x512), 1536 (512x768 or 768x512), 2048 (512x1024 or 1024x512),
+2304 (768x768), 3072 (768x1024 or 1024x768) or 4096 (1024x1024).
+Masks, unsupported shapes,
 missing/corrupt artifacts and device failures raise errors; there is no
 silent baseline/CPU fallback. Runners remain resident across sampler steps
 and close on runtime unload.
@@ -633,6 +634,49 @@ NPU job and alternates AIR attention tiles with the attention output projection
 identical). It is not quality-equivalent to BF16; see the
 [INT8 at 1024x1024 section](../docs/anima-xdna-reproducibility.md#int8-at-1024x1024-with-hostnpu-overlap-2026-11-17)
 and the [AIR attention overlap section](../docs/anima-xdna-reproducibility.md#air-attention-overlap-at-1024x1024-2026-11-17).
+
+#### AIR attention at rectangular resolutions
+
+Both 512x768 and 768x512 (width x height) produce 1536 image tokens.
+The wrapper supplies a 48x32 or 32x48 height-by-width RoPE grid respectively.
+They share `self1536` (1536 keys). The 512x1024 and 1024x512 grids are
+64x32 and 32x64 respectively and share `self2048` (2048 keys).
+Both 768x1024 and 1024x768 produce
+3072 tokens, with 64x48 and 48x64 RoPE grids, and share `self3072`.
+Cross-attention always reuses `cross` (512 keys).
+
+At 1536 tokens, queries run in two 1024-row tiles; the second contains
+512 real queries and 512 padded rows, whose outputs are dropped.
+At 2048 tokens both query tiles are full; at 3072 tokens all three
+query tiles are full. Keys are never padded.
+
+Using the private compiler environment and pinned upstream sources described
+above, build:
+
+```powershell
+python -m examples.air_attention --keys 1536 --schedule nq8pp --parallel-heads 2 `
+  --source-dir $source --work-dir "<PERSISTENT_AIR_ARTIFACT_DIRECTORY>\self1536"
+python -m examples.air_attention --keys 2048 --schedule nq8pp --parallel-heads 2 `
+  --source-dir $source --work-dir "<PERSISTENT_AIR_ARTIFACT_DIRECTORY>\self2048"
+python -m examples.air_attention --keys 3072 --schedule nq8pp --parallel-heads 2 `
+  --source-dir $source --work-dir "<PERSISTENT_AIR_ARTIFACT_DIRECTORY>\self3072"
+```
+
+For the INT8 launcher, place each artifact in its own `self1536`, `self2048` or
+`self3072` directory under `<COMFYUI_ROOT>\xdna-runtime\air-attention-nq8pp`.
+Copy each `aie.elf` and `manifest.json`; when moving an artifact, set the
+manifest's `artifacts.elf_path` to `aie.elf`, preserving UTF-8 without BOM.
+Update the installed Python custom node and restart ComfyUI.
+The alpha.4 bundle includes none of these artifacts. Its installer leaves manually
+added artifact directories in place; it does not build them.
+Other token counts do not require these artifacts. A rectangular AIR/INT8
+prompt missing its matching artifact fails explicitly. Baseline attention
+needs no new artifact.
+
+AIR/INT8 at this size are experimental, not quality-equivalent to baseline.
+The deterministic CLI fixture still infers square grids from `--image-tokens`;
+use a ComfyUI latent or supply an explicit grid to `rotary_embedding` when
+constructing rectangular `BlockInputs`.
 
 #### AIR attention at 768x768
 

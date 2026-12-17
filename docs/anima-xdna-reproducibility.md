@@ -34,7 +34,7 @@ This dated, non-exhaustive search is not an absolute novelty claim.
 | ComfyUI | `170594057a22673349ddf0a3d88624b7fa5865bb` |
 | Wrapper source | `737338d76bf2a7dcf9806aaba5d6d936499b95ab` |
 | Models | Anima Base v1.0, Turbo V1.1, and WAI Nova Anima Turbo LoRA Ver V1.0, BF16 transformer |
-| Shape | batch 1, latent `[1,16,1,64,64]`, 512×512, context `[1,512,1024]`; 1024×1024 (`[1,16,1,128,128]`) with baseline attention or, experimentally, AIR attention or the INT8 profile, see the 2026-11-16 and 2026-11-17 sections; 768×768 (`[1,16,1,96,96]`) on the same paths with a `self2304` AIR artifact (in the runtime bundle since alpha.4), see the [2026-12-01 section](#anima-768x768-by-zero-padding-the-tail-tile-2026-12-01) |
+| Shape | batch 1, latent `[1,16,1,64,64]`, 512×512, context `[1,512,1024]`; 1024×1024 (`[1,16,1,128,128]`) with baseline attention or, experimentally, AIR attention or the INT8 profile, see the 2026-11-16 and 2026-11-17 sections; 768×768 (`[1,16,1,96,96]`) on the same paths with a `self2304` AIR artifact (in the runtime bundle since alpha.4), see the [2026-12-01 section](#anima-768x768-by-zero-padding-the-tail-tile-2026-12-01); [512×768 and 768×512 with `self1536`, 768×1024 and 1024×768 with `self3072`](#512x768-portrait-generation-on-npu-2026-12-13), and [512×1024 and 1024×512 with `self2048`](#512x1024-and-1024x512-on-npu-2026-12-17), measured with INT8 and separately built artifacts |
 
 The exact structured measurements and artifact digests are in
 [`evidence/anima-xdna-validated.json`](evidence/anima-xdna-validated.json).
@@ -5288,6 +5288,156 @@ Restart with the override removed and repeat the same order. Check for
 process memory immediately after each prompt completes. No workflow edits
 are needed to select the cache.
 
+## 512x768 portrait generation on NPU (2026-12-13)
+
+**Result.** Width 512, height 768 now runs through the installed ComfyUI
+INT8 launcher with the existing Turbo V1.1 cache-backed loader. The latent
+is `[1,16,1,96,64]`, with 1536 image tokens. Two independently executed
+four-step prompts with the same seed produced bitwise-identical finite FP32
+latents and pixel-identical 512x768 RGB images. Subsequent 512x512 and
+768x768 prompts also completed in the same process.
+
+**Implementation.** The wrapper's supported shape list now includes the
+portrait latent. `rotary_embedding` accepts an explicit height-by-width
+grid; the wrapper supplies 48x32 instead of inferring a square from 1536.
+Square callers keep their previous coordinates. The existing BF16 and INT8
+tiling handles 1024 real rows followed by 512 real rows padded to 1024,
+dropping the padded output. AIR queries are padded the same way, but keys
+are not: self-attention requires a new 1536-key `self1536` artifact.
+
+The artifact was built with the existing `nq8pp` schedule (8 query cores,
+two parallel heads), verified by ELF digest and installed alongside `self`,
+`cross`, `self2304` and `self4096`. Compilation took 52.25 s. The ELF is
+721,040 bytes, SHA-256
+`5f7053940738490c323bcb884222ab588201b358acb70b5aaa875416158cfe30`.
+The four changed installed Python files were backed up before replacement;
+the launch scripts, packed weights and existing artifacts were left unchanged.
+No release was published: alpha.4 still lacks `self1536`.
+
+**Execution.** ComfyUI 0.38.0, Python 3.13.9, PyTorch 2.14.1+cpu,
+`int8-attn-l1k64-nq8pp`, BF16 VAE clfix, Turbo V1.1, Euler/simple,
+four steps, CFG 1, seed `314159265`. The positive prompt was
+`a peaceful mountain village beside a turquoise lake, cherry blossom trees, detailed watercolor illustration, soft morning light, portrait composition`;
+negative prompt empty. Requests used the local HTTP prompt API and a
+repeat-conditioning node to force sampling rather than reuse the sampler's
+cached output. A runtime probe depending on the sampler output recorded
+each completed chain's dispatch count.
+
+| Prompt | ComfyUI `Prompt executed` | NPU dispatches in last forward |
+|---|---:|---:|
+| 512x768, first | 50.16 s | 448 |
+| 512x768, same-seed repeat | 12.99 s | 448 |
+| 512x512, subsequent | 7.02 s | 224 |
+| 768x768, subsequent | 18.17 s | 672 |
+
+These are single observations, not matched benchmark medians. Prompt time
+includes executed loading, sampling, VAE decoding and saving. Later prompts
+reuse models and caches. The first portrait performed four boundary-checked
+forwards; the repeat ran after those checks. Its latent SHA-256 is
+`2c921d105008e19c86837058fbb354e8bc175bf2ac91f5cecd1eb34d8022ddd1`
+and decoded RGB SHA-256 is
+`a94ce63135cda2be6386add2aee80c164ddde07a8b585121d3d72d32d4464100`
+for both runs. The inspected portrait was coherent, with no obvious tile
+seams; this is not a quality-equivalence measurement.
+
+**Reproduction.** Build and install the artifact using
+[AIR attention at rectangular resolutions](../anima_xdna_poc/README.md#air-attention-at-rectangular-resolutions),
+update the installed node source, and restart the usual INT8 launcher.
+Use `EmptyCosmosLatentVideo` width 512, height 768, length 1, batch_size 1.
+Force a second sampler execution (rather than accepting cached output) for
+repeatability checks. The private HTTP driver is pinned by SHA-256
+`78005832e62be48716e0bc78a99bfdbe4dc6cb8e5b6b252701d636fcd6773d93`;
+paths, captures, binaries and the driver remain outside git.
+Machine-readable results are in
+[`evidence/anima-512x768-portrait.json`](evidence/anima-512x768-portrait.json).
+
+**Limits.** Only one prompt/seed and the INT8 Turbo path were exercised on
+hardware. Baseline BF16, AIR-only portrait generation, CFG > 1, LoRA, other
+models and a new 1024x1024 hardware run were not tested here. Existing square
+generation succeeded, but no pre-update square captures were compared.
+CPU tests cover rectangular RoPE coordinates, CFG batch splitting, token
+validation, missing artifacts, padded tails and sequential/overlapped INT8
+parity; all 155 tests passed with five optional skips. AIR module verification
+also passed separately in the compiler environment. AIR/INT8 remain
+experimental and not quality-equivalent to the original path.
+
+### Extension to 768x512, 768x1024 and 1024x768
+
+The reverse 768x512 orientation reuses `self1536`, with a 32x48 rather
+than 48x32 RoPE grid. The added 768x1024 and 1024x768 sizes use 3072
+tokens, with 64x48 and 48x64 grids respectively. All three 1024-row
+query/Linear tiles are full at 3072 tokens, so no tail padding is needed.
+Both orientations share the newly built `self3072` AIR artifact while
+retaining different positional coordinates.
+
+The installed INT8 environment generated all three sizes twice through the
+HTTP API. Each same-seed pair had bitwise-identical finite FP32 latents and
+pixel-identical RGB images at the exact requested dimensions. Runtime
+snapshots showed AIR active, no runtime error and four additional wrapper
+calls per prompt; repeat-conditioning forced actual resampling. All three
+first-run images were inspected, without obvious tiling seams.
+
+The configuration was the same as above except that the positive prompt
+omitted the final `, portrait composition`. The six runs were performed in
+a fresh server process in the order below:
+
+| Output (width x height) | Latent shape | First / repeat prompt | Last-forward NPU dispatches |
+|---|---|---:|---:|
+| 768x512 | `[1,16,1,64,96]` | 42.47 / 13.51 s | 448 |
+| 768x1024 | `[1,16,1,128,96]` | 22.42 / 21.68 s | 672 |
+| 1024x768 | `[1,16,1,96,128]` | 22.29 / 22.03 s | 672 |
+
+These are ComfyUI `Prompt executed` observations, not benchmark medians.
+Only the first 768x512 prompt includes initial model loading and the first
+four boundary-checked forwards; subsequent sizes reuse the model and caches.
+The 3072-key `nq8pp` artifact compiled in 25.76 s, is 721,040 bytes and has
+SHA-256 `5436ce3400555c8208d6a3b8dffac7c4222c3aa1b5a5ab7d9c92de3caa819ef2`.
+The three further changed installed source files were backed up before
+replacement. Existing artifacts and launchers were retained. The alpha.4
+bundle includes neither rectangular artifact.
+
+The private driver SHA-256 is
+`9f16d1b58b52ca90423545d03e1e63fc9a5de75a698eeccdadc85b27d2b1b304`;
+its input prompt template SHA-256 is
+`064aadcf988ae985773f5cf5e64a8813aed0d104c796767e9f4691f3011e46a4`.
+The evidence JSON's `rectangular_extension` records image/latent hashes,
+grid sizes, timings and dispatches. The CPU suite again ran 155 tests with
+no failures and five optional skips; AIR module verification, including
+3072 keys, also passed in the compiler environment.
+
+This remains a single-prompt, single-seed INT8 experiment per size. No
+BF16/FP32 quality control, CFG > 1, LoRA or other model was tested in this
+extension. Repeatability does not establish equivalence to the original
+pipeline. The test server was stopped afterwards; the installed source and
+artifacts remain available through the usual launcher.
+
+## 512x1024 and 1024x512 on NPU (2026-12-17)
+
+Both orientations use two full 1024-row tiles and one shared `self2048`
+AIR artifact. The height-by-width RoPE grids are 64x32 and 32x64 respectively.
+The `nq8pp` build took 30.10 s. See the [build commands](../anima_xdna_poc/README.md#air-attention-at-rectangular-resolutions);
+the alpha.4 bundle does not include this artifact.
+
+The installed INT8 launcher used the same Turbo V1.1 settings and prompt
+as the 768x512 extension above. Each size ran twice with the same seed
+and forced resampling, then once with `LoadImage` reading the first PNG
+and `VAEEncode` replacing the empty latent (`denoise=0.5`, same Qwen VAE).
+The six prompts ran in the order shown, in one fresh ComfyUI process.
+
+| Width x height | Latent | Text-to-image first / repeat | Image-to-image |
+|---|---|---:|---:|
+| 512x1024 | `[1,16,1,128,64]` | 46.94 / 13.34 s | 15.18 s |
+| 1024x512 | `[1,16,1,64,128]` | 13.34 / 13.16 s | 15.18 s |
+
+All six prompts produced finite FP32 latents and nonblank RGB images
+at the requested size. Each added four wrapper calls with 448 NPU
+dispatches in the last forward. Both text-to-image repeats matched
+the initial latent and RGB hashes exactly. Each image-to-image result
+differed from its input. These are individual `Prompt executed` times;
+the first includes loading and initial boundary checks. One prompt and
+seed are not a quality comparison with BF16. See `aspect_2_1` in the
+[evidence JSON](evidence/anima-512x768-portrait.json) for hashes and conditions.
+
 ## Public verification ladder
 
 Set placeholders only in the current shell; do not commit paths or captures.
@@ -5333,8 +5483,9 @@ Only Base v1.0, Turbo V1.1, WAI Nova Anima Turbo LoRA Ver V1.0, Radiance
 Turbo Anima v2.0, and the fixed shapes above are validated. Other Preview/Aesthetic
 checkpoints, unsupported LoRA types, LLLite, runtime ModelPatcher transformer
 patches, INT8 outside the experimental profile, training,
-resolutions other than 512×512, 768×768 and 1024×1024 (baseline attention,
-or AIR or INT8 with a `self2304` or `self4096` artifact), other
+resolutions other than 512×512, 512×768, 768×512, 512×1024, 1024×512, 768×768, 768×1024,
+1024×768 and 1024×1024 (baseline attention, or AIR or INT8 with a matching
+`self1536`, `self2048`, `self2304`, `self3072` or `self4096` artifact), other
 context sizes, and user batches above one are rejected. CFG batch 2 is
 executed sequentially on the single-tenant NPU.
 

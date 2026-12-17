@@ -157,8 +157,8 @@ The standard path also accepts a 1024×1024 latent (`[1,16,1,128,128]`, 4096
 image tokens). Every XDNA dispatch is split into the 1024-row and 1024-key
 kernel shapes that are validated at 512×512, so both resolutions share the
 resident weights and the compiled kernels. A block uses 76 dispatches. Other
-resolutions than 512×512, [768×768](#768768-output) and 1024×1024 raise an
-error; there is no CPU fallback.
+resolutions than 512×512, [768×768](#768768-output), 1024×1024 and the
+[rectangular sizes below](#rectangular-output) raise an error; there is no CPU fallback.
 
 - **Attention backend.** Baseline attention (leave
   `ANIMA_XDNA_ATTENTION_BACKEND` unset or set it to `baseline`) is the default
@@ -187,6 +187,43 @@ error; there is no CPU fallback.
 See the [1024×1024 tiling section](docs/anima-xdna-reproducibility.md#anima-1024x1024-by-tiling-xdna-dispatches-2026-11-16)
 and the [AIR 4096-key section](docs/anima-xdna-reproducibility.md#air-attention-at-4096-keys-for-1024x1024-2026-11-16)
 of the reproducibility report.
+
+#### Rectangular output
+
+Set the following **width** and **height** in `EmptyCosmosLatentVideo`,
+with **length = 1** and **batch_size = 1**. Keep the existing loader and sampler.
+
+| Output (width × height) | Latent shape | Patch grid (height × width) | Image tokens | AIR artifact |
+|---|---|---|---:|---|
+| 512×768 | `[1,16,1,96,64]` | 48×32 | 1536 | `self1536` |
+| 768×512 | `[1,16,1,64,96]` | 32×48 | 1536 | `self1536` |
+| 512×1024 | `[1,16,1,128,64]` | 64×32 | 2048 | `self2048` |
+| 1024×512 | `[1,16,1,64,128]` | 32×64 | 2048 | `self2048` |
+| 768×1024 | `[1,16,1,128,96]` | 64×48 | 3072 | `self3072` |
+| 1024×768 | `[1,16,1,96,128]` | 48×64 | 3072 | `self3072` |
+
+RoPE uses separate height and width coordinates, even when the orientations
+share an AIR artifact. At 1536 tokens, a 512-row tail is zero-padded to a
+full 1024-row tile and trimmed afterwards. At 2048 and 3072 tokens,
+two and three full tiles respectively need no padding.
+
+Baseline attention reuses existing kernels. AIR and the experimental INT8
+profile need the matching artifact above alongside `self` and `cross`.
+The published alpha.4 bundle **does not include `self1536`, `self2048` or `self3072`**:
+update the custom-node source and
+[build the additional artifacts](anima_xdna_poc/README.md#air-attention-at-rectangular-resolutions).
+Do not substitute a different key count or pad AIR keys, because that
+changes softmax. A missing artifact produces an explicit error, not a CPU fallback.
+
+The INT8 launcher and workflow otherwise stay unchanged. AIR/INT8 remain
+experimental and are not quality-equivalent to the standard BF16 path.
+The [rectangular generation record](docs/anima-xdna-reproducibility.md#512x768-portrait-generation-on-npu-2026-12-13)
+and [2:1 generation record](docs/anima-xdna-reproducibility.md#512x1024-and-1024x512-on-npu-2026-12-17)
+document INT8/NPU generation and same-seed repeats at all six rectangular sizes.
+For image-to-image at 512×1024 or 1024×512, encode an image of the target
+size with `VAEEncode` and connect it to `KSampler.latent_image` instead of
+`EmptyCosmosLatentVideo`. Use the same Qwen VAE for encoding and decoding;
+the measured example used `denoise=0.5`.
 
 #### 768×768 output
 
@@ -322,12 +359,13 @@ The validated configuration is:
   `170594057a22673349ddf0a3d88624b7fa5865bb`.
 - Anima Base v1.0, Turbo V1.1, the validated WAI Nova Anima Turbo LoRA
   Ver V1.0 full checkpoint, or Radiance Turbo Anima v2.0.
-- Batch 1 and adapted Qwen context `[1, 512, 1024]`, with 512×512 output
-  (1024 image tokens) or, on the standard BF16 path, 768×768 (2304 image
-  tokens) or 1024×1024 output (4096 image tokens) with baseline attention or
-  with experimental AIR attention that has a `self2304` or `self4096`
-  artifact. The experimental INT8 profile also accepts 768×768 and 1024×1024
-  with the same artifacts.
+- Batch 1 and adapted Qwen context `[1, 512, 1024]`, with 512×512,
+  512×768, 768×512, 512×1024, 1024×512, 768×768, 768×1024, 1024×768
+  or 1024×1024 output (width × height; 1024, 1536, 2048, 2304, 3072 or 4096 image tokens).
+  Baseline attention reuses the existing kernels. Experimental AIR/INT8
+  require the matching `self1536`, `self2048`, `self2304`, `self3072` or `self4096`
+  artifact for larger images. The rectangular artifacts must be built
+  separately; they are not in the alpha.4 runtime bundle.
 - BF16 execution weights and block activations; the sampler latent is FP32.
 
 Compatible F16 or F32 Anima sources are normalized to BF16 when the local

@@ -146,12 +146,26 @@ def deterministic_block_inputs(
 def rotary_embedding(
     config: AnimaBlockConfig,
     image_tokens: int,
+    *,
+    grid_shape: Optional[tuple[int, int]] = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    side = math.isqrt(image_tokens)
-    if side * side != image_tokens:
+    if grid_shape is None:
+        side = math.isqrt(image_tokens)
+        if side * side != image_tokens:
+            raise UnsupportedTensor(
+                "image token count must be a square unless a (height, width) RoPE grid is supplied"
+            )
+        grid_shape = (side, side)
+    if (
+        len(grid_shape) != 2
+        or any(type(size) is not int or size <= 0 for size in grid_shape)
+        or math.prod(grid_shape) != image_tokens
+    ):
         raise UnsupportedTensor(
-            "image token count must be a square for the image-only Cosmos RoPE fixture"
+            f"RoPE grid must have positive (height, width) matching {image_tokens} image tokens; "
+            f"got {grid_shape}"
         )
+    height, width = grid_shape
     dim_h = config.head_dim // 6 * 2
     dim_w = config.head_dim // 6 * 2
     dim_t = config.head_dim - dim_h - dim_w
@@ -162,8 +176,8 @@ def rotary_embedding(
     )
     coordinates = (
         torch.zeros(image_tokens, dtype=torch.float32),
-        torch.arange(side, dtype=torch.float32).view(side, 1).expand(side, side).flatten(),
-        torch.arange(side, dtype=torch.float32).view(1, side).expand(side, side).flatten(),
+        torch.arange(height, dtype=torch.float32).view(height, 1).expand(height, width).flatten(),
+        torch.arange(width, dtype=torch.float32).view(1, width).expand(height, width).flatten(),
     )
     pieces = []
     for coordinate, dimension, factor in zip(coordinates, dims, factors):

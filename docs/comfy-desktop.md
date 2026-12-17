@@ -130,7 +130,7 @@ select `baseline` attention (or separately provision experimental AIR).
 
 With this profile, **Load Anima XDNA (Cache-backed)**
 builds an INT8 weight cache for the unmodified native BF16 Turbo V1.1 checkpoint.
-The same weights serve 512x512, 768x768 and 1024x1024. The first load needs about
+The same weights serve all supported square and rectangular sizes. The first load needs about
 2 GiB of extra disk space next to the BF16 packed payload. Subsequent loads
 verify the source and both caches, but do not map the BF16 packed weights for
 sampling. Look for `built INT8 weight cache` or `verified INT8 weight cache hit`
@@ -163,7 +163,13 @@ connect its MODEL directly to KSampler. Ordinary supported LoRA nodes still
 go after the loader, with the existing runtime restrictions.
 
 For a smoke check, use batch 1, four steps, CFG 1, Euler/simple and
-512x512, 768x768 or 1024x1024. Change the seed between prompts to actually exercise the
+512x512, 512x768, 768x512, 512x1024, 1024x512, 768x768, 768x1024,
+1024x768 or 1024x1024 (width x height). For rectangular sizes, update
+the custom-node source and add the separately built `self1536` (512x768/768x512),
+`self2048` (512x1024/1024x512) or `self3072` (768x1024/1024x768)
+artifact; none is in the alpha.4 bundle. See
+[AIR attention at rectangular resolutions](../anima_xdna_poc/README.md#air-attention-at-rectangular-resolutions).
+Change the seed between prompts to actually exercise the
 sampler. The first prompt prepares the runtime and checks INT8 boundaries;
 it is expected to be slower. At 768x768 the Console also warns that AIR
 attention at 2304 tokens is experimental and not control-equivalent.
@@ -190,6 +196,11 @@ dispatches. See the [Desktop validation record](anima-xdna-reproducibility.md#co
   environment values. Selecting CPU hardware alone does not install XDNA.
 - **Configuration error at startup:** the message names the configuration
   file. Fix invalid JSON, unknown keys or a byte-order mark.
+- **Rectangular output fails:** latent dimensions are height before width;
+  check the [shape table](../README.md#rectangular-output). Update the
+  installed node and restart Desktop. A missing `self1536\manifest.json`, `self2048\manifest.json`
+  or `self3072\manifest.json` means the matching AIR artifact is absent;
+  an artifact with a different key count cannot replace it.
 - **768x768 fails:** an `UnsupportedTensor` error naming shape
   `(1, 16, 1, 96, 96)` means the instance still loads an older custom node,
   and a missing `self2304\manifest.json` means its AIR directory predates the

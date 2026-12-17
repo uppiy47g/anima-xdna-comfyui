@@ -10,6 +10,8 @@ from .errors import UnsupportedTensor
 
 
 LOGGER = logging.getLogger(__name__)
+IMAGE_TOKENS = (1024, 1536, 2048, 2304, 3072, 4096)
+ATTENTION_KEYS = (512, *IMAGE_TOKENS)
 
 
 def _all_finite(tensor):
@@ -36,7 +38,7 @@ class AttentionShape:
 
     def __post_init__(self):
         if (
-            self.keys not in (512, 1024, 2304, 4096)
+            self.keys not in ATTENTION_KEYS
             or self.heads != 16
             or self.queries != 1024
             or self.depth != 128
@@ -231,15 +233,20 @@ class AIRAttentionBackend:
     """Lazily opened AIR runners owned by a chain runtime.
 
     Cross-attention always uses the 512-key ``cross`` artifact. Self-attention
-    uses the artifact compiled for the image token count: ``self`` at 1024
-    tokens (512x512), ``self2304`` at 2304 tokens (768x768) and ``self4096`` at
-    4096 tokens (1024x1024). The runners are keyed by key length and opened the
-    first time their resolution is used.
+    uses ``self`` at 1024 tokens and ``self<tokens>`` for larger grids.
+    Portrait and landscape grids with the same
+    token count share a runner, but receive their own grid-specific RoPE.
     """
 
     CONTEXT_TOKENS = 512
-    SELF_ARTIFACTS = {1024: "self", 2304: "self2304", 4096: "self4096"}
-    RESOLUTIONS = {1024: "512x512", 2304: "768x768", 4096: "1024x1024"}
+    SELF_ARTIFACTS = {
+        tokens: "self" if tokens == 1024 else f"self{tokens}" for tokens in IMAGE_TOKENS
+    }
+    RESOLUTIONS = {
+        1024: "512x512", 1536: "512x768 or 768x512", 2048: "512x1024 or 1024x512",
+        2304: "768x768",
+        3072: "768x1024 or 1024x768", 4096: "1024x1024",
+    }
     QUALITY_NOTES = {
         2304: "Known single-seed decoded RGB MAE vs the baseline-attention control 16.9/255; ",
         4096: "Known single-seed decoded RGB MAE vs the baseline-attention control 22.1/255; ",
@@ -258,8 +265,9 @@ class AIRAttentionBackend:
             or inputs.encoder_hidden_states.shape[1] != self.CONTEXT_TOKENS
         ):
             raise UnsupportedTensor(
-                "AIR attention requires batch 1, 1024, 2304 or 4096 image tokens "
-                "(512x512, 768x768 or 1024x1024), 512 context tokens and 16 heads "
+                "AIR attention requires batch 1, 1024, 1536, 2048, 2304, 3072 or 4096 image tokens "
+                "(512x512, 512x768/768x512, 512x1024/1024x512, 768x768, 768x1024/1024x768 or 1024x1024), "
+                "512 context tokens and 16 heads "
                 f"of depth 128; got {tokens} image tokens. Use "
                 "ANIMA_XDNA_ATTENTION_BACKEND=baseline for other resolutions"
             )

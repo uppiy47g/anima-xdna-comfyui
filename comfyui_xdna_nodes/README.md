@@ -46,11 +46,11 @@ back to CPU.
   **Load Anima (BF16)** (explicit ComfyUI `dtype=torch.bfloat16`)
 - matching read-only XDNA source: validated Diffusers/native Base for Base,
   or the same native Turbo checkpoint for Turbo
-- batch 1, latent `[1,16,1,64,64]` (512x512 output), `[1,16,1,96,96]`
-  (768x768 output) or `[1,16,1,128,128]` (1024x1024 output); at 768x768 and
-  1024x1024 use baseline attention, or experimental AIR attention with a
-  `self2304` or `self4096` artifact; the experimental INT8 profile also
-  accepts them, see below
+- batch 1, square outputs 512x512, 768x768 or 1024x1024, and rectangular
+  outputs 512x768, 768x512, 512x1024, 1024x512, 768x1024 or 1024x768 (width x height);
+  see the [latent shape table](../README.md#rectangular-output).
+  Larger images use baseline attention, or experimental AIR/INT8 with a
+  matching `self1536`, `self2048`, `self2304`, `self3072` or `self4096` artifact
 - adapted Qwen context `[1,512,1024]`
 - BF16 model weights and block activations, FP32 sampler latent
 
@@ -69,6 +69,18 @@ and a missing `self4096` artifact stops the run with an explicit error. The
 experimental INT8 profile also runs 4096 tokens with the `self4096` artifact
 (see below). Expect roughly twice
 the step time with CFG > 1, and much higher host memory use than at 512x512.
+
+For **rectangular output**, set the desired width and height in
+`EmptyCosmosLatentVideo`, length to 1 and batch_size to 1. The wrapper
+derives height and width separately for RoPE. Both 512x768 and 768x512
+use 1536 tokens, with the last 512 rows padded to a 1024-row NPU tile.
+512x1024 and 1024x512 use two full tiles (2048 tokens), while 768x1024
+and 1024x768 use three full tiles (3072 tokens).
+Baseline attention needs no additional artifact. AIR/INT8 need `self1536`,
+`self2048` or `self3072` respectively, **none included in alpha.4**; see
+[AIR attention at rectangular resolutions](../anima_xdna_poc/README.md#air-attention-at-rectangular-resolutions).
+Update the installed node source and artifact, then restart ComfyUI.
+The existing INT8 launcher, packed weights and sampler can be reused.
 
 At 768x768 the wrapper derives the 48x48 patch grid and 2304 image tokens.
 The runtime zero-pads the 256-token tail to a full 1024-token tile and drops

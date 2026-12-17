@@ -87,10 +87,10 @@ class OptimizedProfileTests(unittest.TestCase):
                 install_profile(PROFILE)
 
     def test_profile_accepts_only_the_validated_token_counts(self):
-        for tokens in (1024, 2304, 4096):
+        for tokens in (1024, 1536, 2048, 2304, 3072, 4096):
             require_int8_tokens(SimpleNamespace(hidden_states=torch.empty(1, tokens, 1)))
-        for tokens in (512, 2048, 9216):
-            with self.assertRaisesRegex(UnsupportedTensor, "1024, 2304 or 4096 image tokens"):
+        for tokens in (512, 2560, 9216):
+            with self.assertRaisesRegex(UnsupportedTensor, "512x1024/1024x512"):
                 require_int8_tokens(SimpleNamespace(hidden_states=torch.empty(1, tokens, 1)))
 
     def _air_directory(self, root, optional=None, keys=None):
@@ -126,7 +126,8 @@ class OptimizedProfileTests(unittest.TestCase):
             self._air_directory(root)
             with self.assertRaisesRegex(FileNotFoundError, "artifacts"):
                 self._install_with_air_directory(root)
-        for name, keys in (("self2304", 2304), ("self4096", 4096)):
+        for keys in (1536, 2048, 2304, 3072, 4096):
+            name = f"self{keys}"
             with tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 self._air_directory(root, name, keys)
@@ -168,7 +169,7 @@ class OptimizedProfileTests(unittest.TestCase):
                 values = normalized[0].float().to(torch.int8)
                 return values, normalized[0, :, :1].float()
 
-        for tokens, tiles in ((4096, 4), (2304, 3)):
+        for tokens, tiles in ((1536, 2), (2048, 2), (2304, 3), (3072, 3), (4096, 4)):
             runtime = self._tiled_runtime()
             runtime.io = FakeIO()
             FakeIO.created.clear()
@@ -180,8 +181,7 @@ class OptimizedProfileTests(unittest.TestCase):
 
             calls = len(runtime.io.calls) + sum(len(io.calls) for io in runtime.tail_io.values())
             self.assertEqual(calls, 2 * tiles)
-            # The 768x768 tail runs unpadded on one cached 256-row FusedIO.
-            self.assertEqual(FakeIO.created, [] if tokens == 4096 else [256])
+            self.assertEqual(FakeIO.created, [tokens % 1024] if tokens % 1024 else [])
             self.assertTrue(torch.equal(values, normalized[0].float().to(torch.int8)))
             self.assertTrue(torch.equal(scales, normalized[0, :, :1].float()))
         self.assertEqual(runtime.modulate_quantize(normalized[:, :1024].contiguous(), None, None)[0].shape, (1024, 4))
@@ -217,7 +217,7 @@ class OptimizedProfileTests(unittest.TestCase):
         self.assertEqual(list(runtime.tail_io), [256])
 
     def test_tiled_feed_forward_runs_every_tile_into_its_own_output_rows(self):
-        for tokens in (4096, 2304):
+        for tokens in (4096, 3072, 2304, 2048, 1536):
             runtime = self._tiled_runtime()
             seen = []
 
@@ -318,6 +318,8 @@ class OptimizedProfileTests(unittest.TestCase):
                 self.assertEqual(events, ["start:in0", "finish:in0", "gelu0", "start:out0", "finish:out0", "exit0"])
             if count == 3:
                 full, full_events = result, events
+            if count == 2:
+                two_tiles, two_tile_events = result, events
             if count == 4:
                 self.assertEqual(events, [
                     "start:in0", "finish:in0", "start:in1", "gelu0", "finish:in1", "start:out0", "gelu1",
@@ -329,6 +331,9 @@ class OptimizedProfileTests(unittest.TestCase):
         tail, events, _, _, _ = self._overlapped_feed_forward(2304)
         self.assertTrue(torch.equal(tail, full[:, :2304]))
         self.assertEqual(events, full_events)
+        portrait, events, _, _, _ = self._overlapped_feed_forward(1536)
+        self.assertTrue(torch.equal(portrait, two_tiles[:, :1536]))
+        self.assertEqual(events, two_tile_events)
 
     def test_prepare_writes_into_given_outputs_and_rejects_shared_storage(self):
         attention = FusedAttention.__new__(FusedAttention)
@@ -557,7 +562,7 @@ class OptimizedProfileTests(unittest.TestCase):
             return result, events, execution.metrics, rotaries
 
         results = {}
-        for tokens in (4096, 2304):
+        for tokens in (4096, 3072, 2304, 2048, 1536):
             sequential, _, sequential_metrics, rotaries = run(False, tokens)
             overlapped, events, metrics, _ = run(True, tokens)
             results[tokens] = sequential, events
@@ -574,8 +579,9 @@ class OptimizedProfileTests(unittest.TestCase):
                 expected = block._pad_to(torch.arange(tokens * 128).reshape(tokens, 128)[start:end].float() + 1, 1024)
                 self.assertTrue(torch.equal(cos, expected))
                 self.assertTrue(torch.equal(sin, -expected))
-        # Every stage is row-wise here, so 768x768 must reproduce the first rows of 1024x1024.
-        self.assertTrue(torch.equal(results[2304][0], results[4096][0][:, :2304]))
+        # Every mocked stage is row-wise, so smaller grids must reproduce the first rows.
+        for tokens in (1536, 2048, 2304, 3072):
+            self.assertTrue(torch.equal(results[tokens][0], results[4096][0][:, :tokens]))
         self.assertEqual(results[4096][1], [
             "start:qkv0",
             "finish:qkv0", "start:qkv1", "prepare0",

@@ -17,6 +17,7 @@ import torch
 import torch.nn.functional as F
 
 from . import block, chain
+from .air_attention import AIRAttentionBackend, IMAGE_TOKENS
 from .errors import UnsupportedTensor
 from .xdna import _ResidentKernelRunner
 from .fused_middle import FusedMiddle
@@ -47,7 +48,7 @@ FULL_ATTN_MODES = {PROFILE}
 TUNED_MODES = {PROFILE}
 QK_MODES = {PROFILE}
 IO_MODES = {PROFILE}
-# Tiled (768x768 and 1024x1024) blocks hide host work behind the NPU; the sequential path stays the reference.
+# Tiled blocks hide host work behind the NPU; the sequential path stays the reference.
 OVERLAP_ENV = "ANIMA_XDNA_INT8_OVERLAP"
 OVERLAP_DEFAULT = "1"
 # Distinct embedded timesteps whose AdaLN modulations stay cached (about 1 MB each at 28 blocks).
@@ -66,16 +67,17 @@ def bitwise_equal(got, expected):
     return torch.equal(got.contiguous().view(torch.uint8), expected.contiguous().view(torch.uint8))
 
 
-INT8_TOKENS = (1024, 2304, 4096)
+INT8_TOKENS = IMAGE_TOKENS
 
 
 def require_int8_tokens(inputs):
-    """512x512 (1024 tokens), 768x768 (2304) and 1024x1024 (4096); larger run as 1024-row tiles."""
+    """Accept the supported image grids; larger grids run as padded 1024-row tiles."""
     tokens = inputs.hidden_states.shape[1]
     if tokens not in INT8_TOKENS:
         raise UnsupportedTensor(
-            "The optimized INT8 profile requires 1024, 2304 or 4096 image tokens (512x512, "
-            f"768x768 or 1024x1024); got {tokens}. Unset the profile for other resolutions"
+            "The optimized INT8 profile requires 1024, 1536, 2048, 2304, 3072 or 4096 image tokens "
+            f"(512x512, 512x768/768x512, 512x1024/1024x512, 768x768, 768x1024/1024x768 or 1024x1024); got {tokens}. "
+            "Unset the profile for other resolutions"
         )
 
 
@@ -162,13 +164,11 @@ def install_profile(profile=PROFILE):
     if not os.environ.get("ANIMA_XDNA_GEMM_LAYOUT_DIR"):
         raise RuntimeError("The optimized INT8 profile requires ANIMA_XDNA_GEMM_LAYOUT_DIR")
     air_directory = Path(os.environ["ANIMA_XDNA_AIR_ATTENTION_DIR"]).expanduser().resolve()
-    # self2304 (768x768) and self4096 (1024x1024) are optional for 512x512 use.
-    for name, keys, required in (
-        ("self", 1024, True), ("cross", 512, True), ("self2304", 2304, False), ("self4096", 4096, False),
-    ):
+    # Larger self-attention artifacts are optional for 512x512 use.
+    for keys, name in ((AIRAttentionBackend.CONTEXT_TOKENS, "cross"), *AIRAttentionBackend.SELF_ARTIFACTS.items()):
         manifest_path = air_directory / name / "manifest.json"
         elf = air_directory / name / "aie.elf"
-        if not required and not manifest_path.exists() and not elf.exists():
+        if keys > 1024 and not manifest_path.exists() and not elf.exists():
             continue
         if not manifest_path.is_file() or not elf.is_file():
             raise FileNotFoundError(f"Missing optimized AIR {name} artifact: {manifest_path.parent}")

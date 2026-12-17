@@ -177,29 +177,30 @@ class AIRAttentionTests(unittest.TestCase):
                 attention_mask=None,
             )
 
-        for tokens in (1024, 2304, 4096):
+        image_tokens = (1024, 1536, 2048, 2304, 3072, 4096)
+        for tokens in image_tokens:
             backend.validate(config, inputs(tokens))
-        for tokens, context in ((2048, 512), (512, 512), (4096, 256)):
+        for tokens, context in ((2560, 512), (512, 512), (4096, 256)):
             with self.subTest(tokens=tokens, context=context):
-                with self.assertRaisesRegex(UnsupportedTensor, "1024, 2304 or 4096 image tokens"):
+                with self.assertRaisesRegex(UnsupportedTensor, "512x1024/1024x512"):
                     backend.validate(config, inputs(tokens, context))
 
-        runners = {keys: Mock(shape=AttentionShape(keys)) for keys in (512, 1024, 2304, 4096)}
+        runners = {keys: Mock(shape=AttentionShape(keys)) for keys in (512, *image_tokens)}
         for keys, runner in runners.items():
             runner.run.return_value = keys
         backend.runners.update(runners)
-        backend._announced.update((1024, 2304, 4096))
+        backend._announced.update(image_tokens)
 
         def call(tokens, keys):
             return backend(torch.empty(1, tokens, 1), torch.empty(1, keys, 1), torch.empty(1, keys, 1))
 
-        self.assertEqual(call(1024, 1024), 1024)
-        self.assertEqual(call(1024, 512), 512)
-        self.assertEqual(call(2304, 2304), 2304)
-        self.assertEqual(call(2304, 512), 512)
-        self.assertEqual(call(4096, 4096), 4096)
-        self.assertEqual(call(4096, 512), 512)
-        for tokens, keys in ((2048, 2048), (4096, 1024), (1024, 4096), (4096, 256), (2304, 1024)):
+        for tokens in image_tokens:
+            self.assertEqual(call(tokens, tokens), tokens)
+            self.assertEqual(call(tokens, 512), 512)
+        for tokens, keys in (
+            (2560, 2560), (2048, 1024), (4096, 1024), (1024, 4096), (4096, 256), (2304, 1024), (1536, 2304),
+            (3072, 4096),
+        ):
             with self.subTest(tokens=tokens, keys=keys):
                 with self.assertRaisesRegex(UnsupportedTensor, "unsupported AIR attention shape"):
                     call(tokens, keys)
@@ -212,7 +213,10 @@ class AIRAttentionTests(unittest.TestCase):
         def open_runner(manifest):
             name = manifest.parent.name
             opened.append(name)
-            keys = {"self": 1024, "self2304": 2304, "self4096": 4096, "cross": 512}[name]
+            keys = {
+                "self": 1024, "self1536": 1536, "self2048": 2048, "self2304": 2304,
+                "self3072": 3072, "self4096": 4096, "cross": 512,
+            }[name]
             return Mock(shape=AttentionShape(wrong_keys.get(name, keys)))
 
         with patch("anima_xdna_poc.air_attention.AIRAttention", side_effect=open_runner):
@@ -242,12 +246,45 @@ class AIRAttentionTests(unittest.TestCase):
             self.assertIn("3 1024-query dispatches", logs.output[0])
             self.assertIn("zero-padded", logs.output[0])
             self.assertIn("16.9/255", logs.output[0])
-        self.assertEqual(opened, ["self", "cross", "self4096", "self4096", "self2304"])
-        self.assertEqual(sorted(backend.runners), [512, 1024, 2304, 4096])
+            with self.assertLogs("anima_xdna_poc.air_attention", "WARNING") as logs:
+                backend._open(1536)
+                backend._open(1536)
+            self.assertEqual(len(logs.output), 1)
+            self.assertIn("512x768", logs.output[0])
+            self.assertIn("768x512", logs.output[0])
+            self.assertIn("2 1024-query dispatches", logs.output[0])
+            self.assertIn("zero-padded", logs.output[0])
+            with self.assertLogs("anima_xdna_poc.air_attention", "WARNING") as logs:
+                backend._open(2048)
+                backend._open(2048)
+            self.assertEqual(len(logs.output), 1)
+            self.assertIn("512x1024 or 1024x512", logs.output[0])
+            self.assertIn("2 1024-query dispatches", logs.output[0])
+            self.assertNotIn("zero-padded", logs.output[0])
+            with self.assertLogs("anima_xdna_poc.air_attention", "WARNING") as logs:
+                backend._open(3072)
+                backend._open(3072)
+            self.assertEqual(len(logs.output), 1)
+            self.assertIn("768x1024 or 1024x768", logs.output[0])
+            self.assertIn("3 1024-query dispatches", logs.output[0])
+            self.assertNotIn("zero-padded", logs.output[0])
+        self.assertEqual(opened, ["self", "cross", "self4096", "self4096", "self2304", "self1536", "self2048", "self3072"])
+        self.assertEqual(sorted(backend.runners), [512, 1024, 1536, 2048, 2304, 3072, 4096])
         self.assertIs(backend.runners[512], resident[512])
         backend.close()
         self.assertEqual(backend.runners, {})
         self.assertEqual(backend._announced, set())
+
+    def test_rectangles_require_their_own_artifact_without_fallback(self):
+        for tokens in (1536, 2048, 3072):
+            with self.subTest(tokens=tokens):
+                backend = AIRAttentionBackend(Path("private-artifacts"))
+                with patch("anima_xdna_poc.air_attention.AIRAttention", side_effect=FileNotFoundError) as open_runner:
+                    with self.assertRaises(FileNotFoundError):
+                        backend.runner_for(tokens, tokens)
+                self.assertEqual(open_runner.call_args.args[0], backend.directory / f"self{tokens}" / "manifest.json")
+                self.assertEqual(backend.runners, {})
+                self.assertEqual(backend._announced, set())
 
     def test_elf_is_digest_verified_before_opening_xrt(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -383,7 +420,8 @@ class AIRAttentionTests(unittest.TestCase):
 
     def test_fixed_shape_and_host_sync_budget(self):
         for keys, h2d in (
-            (512, 8 * 1024**2), (1024, 12 * 1024**2), (2304, 22 * 1024**2), (4096, 36 * 1024**2),
+            (512, 8 * 1024**2), (1024, 12 * 1024**2), (1536, 16 * 1024**2),
+            (2048, 20 * 1024**2), (2304, 22 * 1024**2), (3072, 28 * 1024**2), (4096, 36 * 1024**2),
         ):
             shape = AttentionShape(keys)
             self.assertEqual(shape.h2d_bytes, h2d)
@@ -469,6 +507,15 @@ class AIRAttentionTests(unittest.TestCase):
         )
         self.assertEqual([array.shape for array in queries], [(16, 1024, 128)] * 3)
         self.assertFalse(queries[2][:, 256:].astype("float32").any())
+        attention.shape = AttentionShape(1536)
+        calls.clear()
+        queries.clear()
+        key = q[:, :1536]
+        output = attention.run(q[:, :1536], key, key)
+        self.assertTrue(torch.equal(output, q[:, :1536]))
+        self.assertEqual([kwargs.get("static_indices") for kwargs in calls], [None, {1, 2}])
+        self.assertEqual([array.shape for array in queries], [(16, 1024, 128)] * 2)
+        self.assertFalse(queries[1][:, 512:].astype("float32").any())
         with self.assertRaises(ValueError):
             attention.run(q[:, :, :64], k, k)
 
@@ -537,7 +584,9 @@ class AIRAttentionTests(unittest.TestCase):
 
     @unittest.skipUnless(importlib.util.find_spec("air"), "MLIR-AIR bindings not installed")
     def test_direct_air_module_keeps_intermediates_on_device(self):
-        for keys, query_cores in ((512, 4), (1024, 4), (1024, 8), (2304, 8), (4096, 8)):
+        for keys, query_cores in (
+            (512, 4), (1024, 4), (1024, 8), (1536, 8), (2048, 8), (2304, 8), (3072, 8), (4096, 8),
+        ):
             with self.subTest(keys=keys, query_cores=query_cores), tempfile.TemporaryDirectory() as directory:
                 shape = AttentionShape(keys, query_cores=query_cores)
                 module = build_module(shape, Path(directory) / "attention.o")
