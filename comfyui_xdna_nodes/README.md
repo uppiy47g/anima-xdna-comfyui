@@ -1,6 +1,6 @@
 # Anima XDNA 2 ComfyUI MODEL wrapper
 
-This custom-node package replaces only the 28 `transformer_blocks` in ComfyUI's
+By default this custom-node package replaces only the 28 `transformer_blocks` in ComfyUI's
 native Anima Base v1.0, Turbo V1.1, or validated WAI Nova Anima Turbo LoRA
 Ver V1.0 diffusion model with the resident Triton-XDNA/XRT runtime. It does
 **not** use ONNX or Vitis AI EP.
@@ -9,7 +9,7 @@ For an isolated Windows setup, sanitized launcher/model-path templates, the
 full verification ladder, image evidence, and machine-readable measurements,
 see the [public reproducibility report](../docs/anima-xdna-reproducibility.md).
 
-ComfyUI still executes:
+In the standard hybrid path ComfyUI still executes:
 
 - Qwen 3 0.6B tokenization and the Anima LLM adapter
 - latent patch embedding, timestep embedding, and RoPE setup
@@ -200,11 +200,18 @@ replacement for the **Load Anima (BF16)** + **Load/Attach Anima XDNA Model**
 pair. Select a native Anima safetensors checkpoint and connect its `MODEL`
 directly to the sampler. Do not attach it again. It requires ComfyUI `--cpu`;
 attention selection and the existing runtime environment are unchanged.
+The optional `execution_mode` defaults to `Hybrid`. Select `NPU Fast` or
+`NPU Reference` for [512x512 NPU denoising](../README.md#loader-execution-modes).
+The selection belongs to this MODEL, not the process. Runtime status reports
+`execution_mode` and, after NPU sampling, `last_denoise.time_cache_hit`.
+Set `steps` on KSampler as usual. Fast processes time projections in groups
+of four for any valid Euler schedule. Up to 32 steps, an unchanged schedule
+can reuse all groups; longer schedules run without the time cache (`null`).
 
 The loader reads tensor shapes without materializing block tensors, constructs
 only the host layers, and loads their BF16 weights. The 28 transformer blocks
 execute from the existing verified packed-weight cache, built automatically
-when absent. Input/time embeddings, the LLM adapter, and final projection stay
+when absent. In Hybrid, input/time embeddings, the LLM adapter, and final projection stay
 on the host, using ComfyUI's normal CPU compute-dtype policy. The original
 checkpoint is still required and is never modified. The cache is not a
 standalone checkpoint or a new quantization format.
@@ -221,7 +228,7 @@ Normal MODEL clones share the host module and reference-counted XDNA runtime.
 closes the cache and device resources. Reload the MODEL before using an
 explicitly unloaded attachment again.
 
-Standard **Load LoRA** or **Load LoRA Model Only** nodes can follow this
+In Hybrid, standard **Load LoRA** or **Load LoRA Model Only** nodes can follow this
 loader, chained as usual. The MODEL exposes the block keys as BF16 meta
 placeholders, so ComfyUI's normal LoRA key mapping accepts block patches
 without allocating block weights. ComfyUI applies host-layer patches; block
@@ -253,6 +260,40 @@ latents and pixels. A 1024x1024 memory comparison was not run. With one
 LoRA, the [LoRA experiment](../docs/anima-xdna-reproducibility.md#cache-backed-loader-with-standard-lora-nodes-2026-11-17)
 measured 11.92 GiB versus 16.52 GiB for the original LoRA workflow, with
 identical latents, including after base/LoRA switching.
+
+### NPU preset installation
+
+Start from a working `int8-attn-l1k64-nq8pp` installation with the INT8
+weight cache enabled (default). These **additional kernels are not in
+the alpha.4 bundle**. Build with the same MLIR-AIR and Peano toolchain
+as the [resident chain](../docs/anima-xdna-reproducibility.md#512x512-resident-npu-chain-2026-12-19).
+Use a fresh short build directory outside the repository:
+
+```powershell
+$build = "<ABSOLUTE_BUILD_DIRECTORY>"
+python -B -m examples.air_block --work-dir "$build\chain"
+if ($LASTEXITCODE) { throw "AIR chain build failed" }
+python -B -m examples.air_denoise --work-dir "$build\denoise"
+if ($LASTEXITCODE) { throw "AIR denoise build failed" }
+python -B -m examples.air_block --work-dir "$build\fast" --stages norm_fast heads_fast heads512_fast residual_fast mlp_fast av_fast
+if ($LASTEXITCODE) { throw "AIR fast block build failed" }
+python -B -m examples.air_denoise --work-dir "$build\fast" --stages patch0_fast patch1_fast flinear0_fast flinear1_fast fnorm_fast tlin1_4 tlin2_4 adown_4 aup_4 down_4 up_4
+if ($LASTEXITCODE) { throw "AIR fast denoise build failed" }
+```
+
+With ComfyUI stopped, create `air-denoise-512` **beside** the directory
+named by `ANIMA_XDNA_INT8_ARTIFACT_DIR`, normally under `xdna-runtime`.
+Copy `chain` (10 stages), `denoise` (15) and `fast` (17) into it, keeping
+only each stage's `manifest.json` and `aie.elf`. For example, the fast
+normalization ELF goes in `air-denoise-512\fast\norm_fast\aie.elf`.
+Reference needs only `chain` and `denoise`. Hybrid needs none of these.
+
+Restart with the normal INT8 launcher or the corresponding Desktop profile.
+Leave the process-wide AIR MLP, block, chain, denoise and fast experiment
+overrides unset. Older API calls omitting `execution_mode` retain their
+startup configuration. No mode switch edits environment variables or
+rebuilds the on-disk weights. The first sample after switching may need
+to upload them again. Missing or incompatible kernels fail explicitly.
 
 ### Original loader and attach workflow
 

@@ -15,8 +15,10 @@ import folder_paths
 
 from anima_xdna_poc.checkpoint_schema import detect_checkpoint_schema
 from anima_xdna_poc.errors import UnsupportedTensor
+from . import npu_sampler
 from .model_wrapper import (
     ATTACHMENT_KEY,
+    EXECUTION_MODES,
     SOURCE_PROVENANCE_KEY,
     WRAPPER_KEY,
     AnimaXDNADiffusionWrapper,
@@ -182,6 +184,8 @@ class CacheBackedModelPatcher(ModelPatcher):
     def _ensure_runtime(self) -> CacheRuntimeAttachment:
         """Bind the runtime whose packed cache matches this clone's block patches."""
         attachment = self._validate_cache_contract()
+        if attachment.runtime.denoise_runner is not None and self.patches:
+            raise UnsupportedTensor("NPU denoising does not support LoRA patches; select Hybrid")
         has_block_patches = any(
             isinstance(key, str) and key.startswith(_BLOCK_PREFIX) for key in self.patches
         )
@@ -225,6 +229,7 @@ class CacheBackedModelPatcher(ModelPatcher):
                     source_loader_total_ms=base.diagnostics.source_loader_total_ms,
                     source_loader_model_ms=base.diagnostics.source_loader_model_ms,
                 )
+                runtime.diagnostics.execution_mode = base.diagnostics.execution_mode
                 runtime.prepare(diffusion, cache_backed=True)
             if runtime.diagnostics.source_execution_fingerprint != base_fingerprint:
                 raise RuntimeError(
@@ -350,9 +355,18 @@ def _load_host_model(path: Path):
     return model
 
 
-def load_cache_backed_model(unet_name, rebuild_cache=False, cache_dir="", qkv_chaining=True):
+def load_cache_backed_model(unet_name, rebuild_cache=False, cache_dir="", qkv_chaining=True, execution_mode=None):
     if comfy.model_management.get_torch_device().type != "cpu":
         raise RuntimeError("Load Anima XDNA (Cache-backed) requires ComfyUI --cpu")
+    if execution_mode is not None and execution_mode not in EXECUTION_MODES:
+        raise ValueError(f"Unknown Anima XDNA execution_mode: {execution_mode!r}")
+    runner = None
+    if execution_mode in ("NPU Fast", "NPU Reference"):
+        from anima_xdna_poc.int8_runtime import loader_denoise_runner
+
+        runner = loader_denoise_runner(fast=execution_mode == "NPU Fast")
+    elif execution_mode == "Hybrid" and npu_sampler.enabled():
+        raise RuntimeError("Remove ANIMA_XDNA_AIR_DENOISE_DIR and restart to select Hybrid")
     started = time.perf_counter()
     category, name = _anima_model_selector(unet_name)
     path = Path(folder_paths.get_full_path_or_raise(category, name)).resolve()
@@ -369,7 +383,12 @@ def load_cache_backed_model(unet_name, rebuild_cache=False, cache_dir="", qkv_ch
     )
     attachment = None
     try:
+        runtime.denoise_runner = runner
+        runtime.diagnostics.execution_mode = execution_mode or ("Startup" if npu_sampler.enabled() else "Hybrid")
         runtime.prepare(model.diffusion_model, cache_backed=True)
+        if runner is not None and (runtime.diagnostics.model_variant != "Turbo V1.1"
+                                   or runtime.diagnostics.source_dtypes != ["BF16"]):
+            raise UnsupportedTensor("NPU denoising requires native BF16 Anima Turbo V1.1; select Hybrid for other models")
         if _file_identity_token(path) != identity:
             raise RuntimeError("Anima checkpoint changed while loading; reload the MODEL")
         patcher = CacheBackedModelPatcher(
@@ -384,6 +403,10 @@ def load_cache_backed_model(unet_name, rebuild_cache=False, cache_dir="", qkv_ch
         patcher.add_wrapper_with_key(
             WrappersMP.DIFFUSION_MODEL, WRAPPER_KEY, CacheBackedDiffusionWrapper()
         )
+        if runner is not None or npu_sampler.enabled():
+            patcher.add_wrapper_with_key(
+                WrappersMP.OUTER_SAMPLE, npu_sampler.SAMPLER_KEY, npu_sampler.AnimaXDNASamplerWrapper()
+            )
         runtime.diagnostics.attach_total_ms = (time.perf_counter() - started) * 1000
     except BaseException:
         if attachment is not None:

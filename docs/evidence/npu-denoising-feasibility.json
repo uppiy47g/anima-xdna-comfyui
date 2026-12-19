@@ -1,0 +1,75 @@
+{
+  "date": "2026-12-19",
+  "status": "hybrid_control_and_synthetic_bo_handoff_only",
+  "configuration": {
+    "node_python_revision": "98140649762ebc958c34d1a5c8f08abb0bf60ca6",
+    "comfyui_revision": "170594057a22673349ddf0a3d88624b7fa5865bb",
+    "platform": "Windows 11, Ryzen AI 9 365, Strix",
+    "npu_driver": "32.0.20102.4480",
+    "xrt_smi_version": "2.21.0",
+    "python": "3.13.9",
+    "torch": "2.14.1+cpu",
+    "model": "Anima Turbo V1.1",
+    "loader": "LoadAnimaXDNACache",
+    "profile": "int8-attn-l1k64-nq8pp",
+    "threads": 10,
+    "persistent_int8_cache_hit": true,
+    "workflow_prompts": "examples/workflows/anima_xdna_cache_backed_1024.json",
+    "seed": 700755787614899,
+    "latent_shape": [1, 16, 1, 128, 128],
+    "sampler": "euler",
+    "scheduler": "simple",
+    "steps": 8,
+    "cfg": 1,
+    "denoise": 1
+  },
+  "control": {
+    "sampler_s_first_then_repeat": [80.064652, 44.664937],
+    "forwards_each": 8,
+    "dispatches_each": 7168,
+    "first_four_forwards_boundary_checks": 6944,
+    "first_adaln_linear_pairs": 672,
+    "repeat_adaln_linear_pairs": 0,
+    "finite_latents": true,
+    "latent_sha256_both": "3c61454abaa24edae41c3f63cf632399ff6960740e0d5c39bc3ef729df4fe169",
+    "repeat_cpu_qwen_bf16_clfix_decode_s": 5.858292,
+    "finite_rgb_shape": [1, 1024, 1024, 3],
+    "repeat_rgb_uint8_sha256": "fa5a413689cd352f9390170b7b9fa8fa00f6f7f10d1cc4fedc25cdde492e0a28",
+    "harness_sha256": "abfd4a019cc872dfb9be37ffa14da029b744669ac74cc5dc10740ac009f8db47"
+  },
+  "repeat_profile": {
+    "preprocess_ms": 160.073,
+    "chain_ms": 43795.113,
+    "postprocess_ms": 344.274,
+    "attn1.air_hidden_host_ms": 406.3004,
+    "attn2.context_quantize_ms_inside_qkv": 218.89,
+    "host_stage_wall_ms_including_overlap": {
+      "layer_norm_modulation": 4167.3029,
+      "qkv_prepare": 3850.2165,
+      "gated_residual": 1803.1611,
+      "gelu": 1787.8216,
+      "av_layout_quantize": 757.1987
+    },
+    "logical_sync_gib": {
+      "h2d": 31.0625,
+      "d2h": 91,
+      "ff.proj_in_d2h": 28,
+      "ff.proj_out_h2d": 7
+    }
+  },
+  "synthetic_bo_handoff": {
+    "torch_seed": 20261219,
+    "intermediate_bf16_shape": [16, 1024, 128],
+    "producer_keys": [1024, 4096],
+    "consumer_keys": 512,
+    "distinct_queries_each": 8,
+    "bitwise_matches_against_staged": 16,
+    "different_from_zero_query": 16,
+    "elf_sha256": {
+      "self": "dde8ae3533003a61036ad18ae153a342743a3d05cf6ee4f56108a540cdfa8ef2",
+      "self4096": "ba53bb0f0242c3858bb1de0fbc67187b354c38b8326dff92363c0a893b563f5c",
+      "cross": "c849bec474984f677a34b18648f42e1749b2b71ff042ec090cc8033125dd2d34"
+    },
+    "harness_sha256": "e24b00f8c30b8b6d1c9a04856382ba2ebf0dbae50cddf12554a17a7e7ffb84c3"
+  }
+}

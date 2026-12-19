@@ -1,0 +1,63 @@
+{
+  "date": "2026-12-19",
+  "node": "LoadAnimaXDNACache",
+  "mode": "NPU Fast",
+  "configuration": {
+    "profile": "int8-attn-l1k64-nq8pp",
+    "workflow": "anima_xdna_cache_backed_1024.json",
+    "model": "Anima Turbo V1.1",
+    "size": [512, 512],
+    "sampler": "euler",
+    "scheduler": "simple",
+    "cfg": 1,
+    "seed": 700755787614899,
+    "progress": true,
+    "sinusoid": "npu"
+  },
+  "columns": ["steps", "seed_offset", "time_cache_hit", "dispatches", "denoise_ms"],
+  "launcher": [
+    [3, 0, false, 2139, 8428.9653],
+    [5, 0, false, 3623, 9993.2336],
+    [32, 0, false, 22277, 60486.4539],
+    [32, 1, true, 20805, 56662.204],
+    [4, 0, false, 2789, 7667.3164]
+  ],
+  "desktop_settings": [
+    [4, 0, false, 2789, 10350.3926],
+    [1, 0, false, 839, 2270.0368],
+    [3, 0, false, 2139, 5980.8174],
+    [5, 0, false, 3623, 9896.4218],
+    [5, 1, true, 3255, 8944.1898],
+    [5, 0, true, 3255, 9018.4309],
+    [8, 0, false, 5573, 15109.5861],
+    [20, 0, false, 13925, 37749.1791],
+    [33, 0, null, 23111, 62756.3112],
+    [4, 0, false, 2789, 7740.167]
+  ],
+  "base_seed_sha256": {
+    "3": {
+      "latent": "b1fa09004c1215fecd3876d42081b23020f816b7607087e12fa6b398ee0c908f",
+      "rgb": "f74d523b198d8a8abe6f7f27630fd17102e250fde15bdcc1a9d96fb93738d121"
+    },
+    "4": {
+      "latent": "0cce0f318180fbae58c4a069919c5361f1677a01fc73ecd4f755afd7d0d7a3a3",
+      "rgb": "490eefb93b63cbf7885360531f4bd81e8555d85925499f796539c8079d43b649"
+    },
+    "5": {
+      "latent": "7bc066ca0678adbf8d8658771ad851e4c90893f63a29bf0df322840af94d0cf1",
+      "rgb": "db60e9e2bbd0551eacd61fa403985a1ad98001000c00e5b691a0c31c7753c812"
+    },
+    "32": {
+      "latent": "04081869d57bc07354cd7234d87d7ff61515d8bc79681b02bf3938032fdaacc2",
+      "rgb": "784fee78f7e55298bf99c27a391cd5a50b5477cfc645914ebdae7153a9ce7bc0"
+    },
+    "33": {
+      "latent": "bff65e3a07e491db9b1801cfea117a8d24a791013249ea222d225096628b9b41",
+      "rgb": "1b11833d4f9e397adc7dab7e10dc8e35ac2c1ae6779080611f09edd045a547a6"
+    }
+  },
+  "harness_sha256": {
+    "prompt": "87bc8d9ef5c77245362f730d866f6fd4bddf3e00b06c038c1b9fa8cc0a746dac",
+    "launch": "ab97be78c5ca087bcb1342877e2deffb4540e608b7c024bf194eda1bb7ee2d8e"
+  }
+}

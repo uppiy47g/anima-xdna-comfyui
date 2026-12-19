@@ -8,11 +8,15 @@ blocks accelerated on AMD XDNA 2 through Triton-XDNA and XRT.
 Safetensors remain the read-only source of truth. No ONNX conversion, Vitis AI
 Execution Provider, or converted distributable model is used.
 
-The pipeline is CPU-hybrid. XDNA runs the expensive Linear and QK/AV GEMMs;
+The original pipeline is CPU-hybrid. XDNA runs the expensive Linear and QK/AV GEMMs;
 Qwen, patch/time/RoPE preparation, normalization, softmax, GELU, residuals,
 final projection/unpatchify, sampling, and VAE decoding remain on the CPU.
 “GPU-free primary DiT acceleration” therefore does not mean “NPU-only image
 generation.” A display GPU may be active independently.
+
+The optional [512x512 Turbo V1.1 modes](../README.md#loader-execution-modes)
+move the entire denoising loop to the NPU. Text encoding, the text adapter
+and VAE decoding still run on the CPU.
 
 As of 2026-10-02, searches of public GitHub code and the general web for
 combinations of Anima, XDNA/XDNA 2, and Triton-XDNA did not find another
@@ -5437,6 +5441,917 @@ differed from its input. These are individual `Prompt executed` times;
 the first includes loading and initial boundary checks. One prompt and
 seed are not a quality comparison with BF16. See `aspect_2_1` in the
 [evidence JSON](evidence/anima-512x768-portrait.json) for hashes and conditions.
+
+## NPU-only denoising feasibility: Turbo V1.1 (2026-12-19)
+
+The release of [FastFlowLM's NPU inference engine and kernel sources](https://github.com/ROCm/FastFlowLM/tree/c4447f9f4e44ba26671d63b3b49a0d3de61c6568/flm-dev-kit)
+prompted us to explore NPU-only denoising for image generation. The
+hybrid Anima sampler already ran its large matrix products on XDNA 2.
+Could the intermediate tensors stay on the NPU all the way through the
+next Euler update? We used the existing MLIR-AIR, Peano and XRT toolchain
+to investigate, starting with a BF16 buffer shared between two NPU
+kernels without a host readback. This first experiment tested the handoff
+in isolation, not a complete Anima block or sampler.
+[Measurements and probe hashes](evidence/npu-denoising-feasibility.json).
+
+**Boundary.** Keep tokenization, Qwen and the Anima text adapter on CPU up
+to the prepared `[1,512,1024]` context, and decode the returned latent with
+the CPU VAE. For a strict denoising path, start with noise and the schedule
+as inputs. Run all latent, timestep, DiT and sampler tensor arithmetic on
+the NPU, including the first step and cache misses. CPU orchestration,
+weight loading, dispatch, waits and cancellation are not inference math.
+Use fixed RoPE tables for a fixed grid. A CPU reference may run separately
+for validation but must not supply any production intermediate.
+
+**Measured control.** Run the installed cache-backed INT8/AIR nodes
+headlessly with `--cpu`, using the [1024 workflow](../examples/workflows/anima_xdna_cache_backed_1024.json)
+prompts, fixed seed `700755787614899`, eight Euler/simple steps, CFG 1,
+batch 1, no LoRA. Use `nodes.common_ksampler` twice in one inference-mode
+process, resetting only the profile counters before each sample. Time each
+call separately from loading, CLIP encoding and VAE decode. The first took
+80.065 s (including four forwards with reference checks); the warm repeat
+took 44.665 s. Each had 8 forwards and 7,168 NPU dispatches. Both finite
+latents matched bit for bit. One CPU VAE decode of the repeat took 5.858 s.
+These are individual timings for the hybrid baseline.
+
+Warm `OptimizedInt8Runtime.stages` entries with zero dispatches, grouped
+by suffix across 8 steps, 28 blocks and four 1024-query tiles per block:
+
+| Host operation | Calls | Summed wall ms |
+|---|---:|---:|
+| LayerNorm, modulation and quantization | 672 | 4,167.3 |
+| QKV dequantization, Q/K RMSNorm, self RoPE and head layout | 1,792 | 3,850.2 |
+| Dequantization and gated residual | 2,688 | 1,803.2 |
+| MLP dequantization, BF16 erf-GELU and row quantization | 896 | 1,787.8 |
+| AIR output layout and row quantization | 1,792 | 757.2 |
+
+The 12.366 s sum is **not** removable latency. Tile work overlaps NPU
+execution, and these timers omit other CPU work, including context
+quantization inside the cross-QKV stage. `SharedRuntime.forward` also
+spent 160 ms before and 344 ms after the chains. Stage counters report
+31.0625 GiB to device and 91 GiB from device per warm sample. These are
+logical buffer sync sizes on shared memory, not measured bus traffic or
+memory capacity.
+
+**Transport probe.** Use `AIRAttentionBackend` with `self` or `self4096`
+as producer and `cross` as consumer. For each producer, fill fixed random
+K/V pairs and vary one BF16 `[16,1024,128]` query tile eight times. For
+the control, call `finish`, copy the result to the consumer query and run
+normally. For the test, zero and sync the ordinary consumer query, rerun
+the producer into a separate output slot, call `wait2()` only, then bind
+that output BO as argument 0 of the second `pyxrt.run`. Keep the consumer
+K/V resident and read back only its final result. All 16 results matched
+the copied controls bitwise and differed from the zero-query control.
+This tests BO handoff, not a valid self-to-cross model shortcut, zero
+physical memory traffic, or compatibility of arbitrary ELF pairs.
+
+**Next implementation gates:**
+
+1. Start at 512x512, one 1024-row tile. Chain `ff.proj_in` to a new
+   NPU dequantize/GELU/requantize kernel and `ff.proj_out`. Keep both
+   INT8 values and FP32 row scales in BOs. At 1024x1024 this boundary
+   alone accounts for 28 GiB read back and 7 GiB uploaded. Check the
+   INT32 inputs, BF16 rounding points, 8192-wide row maxima, ties-to-even
+   and zero rows against `FusedMiddle`. Its 256 KiB host lookup table
+   needs a different storage or evaluation strategy on the NPU.
+2. Keep hidden states, skips, gates and scales resident through one
+   block, then all 28. Port the other four host groups above, context
+   quantization and SiLU/AdaLN. `install_profile` requires host AdaLN;
+   a warm cache hides 672 linear pairs computed on the first sample.
+   Separate cross K/V from Q to reuse it per block for unchanged
+   conditioning. Preserve full K/V across query tiles at 4096 tokens.
+3. Replace the wrapper's patch projection (68 to 2048), timestep embedding
+   and normalization, final AdaLN/LayerNorm, projection (2048 to 64) and
+   unpatchify. A MODEL wrapper alone still leaves ComfyUI FLOW prediction,
+   Euler updates and latent format conversion on CPU. Use a dedicated
+   sampler path to own that loop, returning the final VAE-ready latent.
+4. Reject unsupported configurations rather than falling back. Trace
+   both cold and warm runs for CPU tensor operations and intermediate
+   BO syncs, including work outside `execution.host`. Compare per-stage
+   outputs, step latents and decoded RGB against the same INT8/AIR
+   control before scaling to 1024x1024. Repeatability is not BF16 parity.
+
+## 512x512 AIR MLP and gated residuals (2026-12-19)
+
+Phase 1 and the residual part of Phase 2 run on Strix. This is a
+**correctness experiment**, not a replacement for the faster hybrid path.
+The [measurements, hashes and counters](evidence/air-mlp-512.json) compare
+against the existing INT8/AIR profile, not BF16 or another application.
+
+Use this source revision for the node and the existing
+[INT8/AIR installation](../README.md#enabling-the-experimental-int8-profile)
+for its DLLs, weights and projection/attention artifacts. From the source
+root with the XDNA Python environment active (MLIR-AIR, Peano, Triton-XDNA,
+PyTorch and XRT), build in a fresh, short ASCII directory outside the checkout:
+
+```powershell
+$work = "<ABSOLUTE_BUILD_DIRECTORY>"
+python -B -m examples.air_mlp --work-dir $work
+if ($LASTEXITCODE) { throw "AIR MLP build failed" }
+$env:ANIMA_XDNA_AIR_MLP_DIR = $work
+powershell -ExecutionPolicy Bypass -File "<COMFYUI_ROOT>\run-xdna-int8.ps1"
+```
+
+The root and `residual` subdirectory each need their own `manifest.json`
+and `aie.elf`. The runtime checks kind, shape, kernel name and SHA-256 before
+opening XRT. Use only trusted local builds. The variable must be set before
+node import; other grids are refused. Remove it and restart for the control.
+The ordinary runtime bundle does not supply these two ELFs. Some development
+builds hit an `aircc.exe` access violation on Windows; a failed build is not
+usable. The recorded pair was built together in a clean directory.
+
+**Design.** The [FastFlowLM Gemma3 GELU design](https://github.com/ROCm/FastFlowLM/tree/c4447f9f4e44ba26671d63b3b49a0d3de61c6568/flm-dev-kit/FLM_Xclbin/Gemma3/gemma_npu_lm_bin)
+informed the tiled lookup approach. No FastFlowLM runtime is required.
+Two groups of four cores process eight tokens at a time. Accumulators and
+outputs use direct shim DMA; parameters broadcast from separate L2 buffers.
+The MLP kernel consumes eight 1024-element chunks per row. It rounds the
+FP32 dequantization to BF16, applies erf-GELU using a 6656-byte signed BF16
+table and short tails, then computes the 8192-element absolute maximum.
+For quantization, eight exponent steps below the peak even the largest
+possible ratio rounds to zero. A local table therefore needs at most 1025
+magnitudes per row, retaining FP32 division and nearest-even rounding.
+
+The INT32 `ff.proj_in` output, INT8 GELU values, FP32 row scales and INT32
+`ff.proj_out` output are passed as XRT BOs without host synchronization.
+The second kernel rounds projection, gated product and residual sum to BF16
+separately. It also handles both attention exits. The first four forwards
+still read attention output projections for the CPU oracle. Each block
+uploads its first skip, then alternates two BOs for the next two skips,
+avoiding 224 additional 4 MiB uploads per image. Results are still read back
+for host normalization and independent block checkpoints.
+
+**Matched run.** Use the feasibility control's model, prompts, seed,
+Euler/simple, CFG 1 and `--cpu`, but set the latent to `[1,16,1,64,64]`
+and use four steps. Run `nodes.common_ksampler` twice in each fresh process,
+resetting counters only; decode both on the CPU with Qwen BF16/clfix.
+The first call includes four checked forwards. Hash contiguous raw latent
+bytes and `(image * 255).clamp(0, 255).byte()` in NHWC order.
+
+| Path | First sampler (s) | Repeat (s) | NPU dispatches per image |
+|---|---:|---:|---:|
+| INT8/AIR control | 12.349 | 4.996 | 896 |
+| AIR MLP + three gated residuals | 79.196 | 69.755 | 1344 |
+
+All four latents and decoded RGB arrays matched bitwise. This is one seed,
+one machine and one warm repeat per path. Warm logical sync sizes fell from
+12,213,813,248 to 7,046,430,720 bytes device-to-host and from 4,521,459,712
+to 4,060,872,704 bytes host-to-device. These are not physical bus counters.
+The scalar FP32 middle still took 31.69 s and the three residual stages
+33.84 s combined. Next gates are LayerNorm, modulation, Q/K RMSNorm, RoPE,
+layout and quantization. AdaLN, patch/timestep/final layers and Euler also
+still use the CPU; the text encoder/adapter and VAE remain on CPU by design.
+
+**Phase 2 LayerNorm gate (not passed).** In a separate four-step control,
+shadow all three `entry` calls per block without feeding the candidate back
+into the model. Subtract the FP32 row mean, multiply by the reciprocal
+square root of the mean squared centered values plus `1e-6`, then round to
+BF16. Apply the same `FusedIO.modulate_quantize` with the original shift
+and scale. Compared with `F.layer_norm`, this CPU two-pass candidate changed
+107,838 BF16 values, 645 INT8 values across 254 of 336 calls and one FP32
+row scale. Even the quantized boundary is sensitive to reduction and rounding
+order. Do not substitute that algorithm in the AIR path; first match the
+deployed CPU reduction and rounding on captured inputs.
+
+## 512x512 complete NPU block (2026-12-19)
+
+Phases 2 and 3 reached **one complete transformer block**, not a complete
+NPU denoiser. [Recorded runs and hashes](evidence/air-block-512.json).
+The opt-in replaces block 0 on every forward, including the first. It
+requires the cache-backed loader, native BF16 Turbo V1.1, its verified INT8
+weight cache, no LoRA, batch 1, 1024 image tokens and 512 unmasked context
+tokens. Invalid inputs or missing artifacts stop execution; there is no
+CPU retry. Blocks 1–27 still use the hybrid INT8/AIR path.
+
+**Build and run.** Use the same source checkout, toolchain and installed
+INT8/AIR dependencies as in the MLP experiment. In a fresh shell, choose
+a new short ASCII directory outside the checkout:
+
+```powershell
+$work = "<ABSOLUTE_BLOCK_BUILD_DIRECTORY>"
+python -B -m examples.air_block --work-dir $work
+if ($LASTEXITCODE) { throw "AIR block build failed" }
+$env:ANIMA_XDNA_AIR_BLOCK_DIR = $work
+powershell -ExecutionPolicy Bypass -File "<COMFYUI_ROOT>\run-xdna-int8.ps1"
+```
+
+Keep `ANIMA_XDNA_AIR_MLP_DIR` unset, `ANIMA_XDNA_INT8_WEIGHT_CACHE=1`
+and the profile's `ANIMA_XDNA_ADALN_DEVICE=host` for the remaining blocks.
+The new block does **not** use host AdaLN. Each of `silu`, `down`, `up`,
+`norm`, `context`, `heads`, `heads512`, `av`, `mlp` and `residual` needs
+its own trusted `manifest.json` and `aie.elf`. The six-argument residual
+reads the gate directly from the modulation BO; the earlier five-argument
+MLP experiment is not interchangeable. Unset the block variable and restart
+for the control. No new binaries are included in the runtime bundle.
+
+**Boundary.** The CPU supplies BF16 hidden state, context, embedded timestep
+and shared modulation, packs FP32 cosine/sine rows, validates inputs, loads
+weights and drives XRT. The block uses 31 launches:
+
+| Operation | Launches |
+|---|---:|
+| SiLU and context quantization | 2 |
+| Three pairs of AdaLN GEMVs and three LayerNorm/modulation/quantization passes | 9 |
+| Self and cross attention: QKV chain, three head preparations, AIR attention, AV layout/quantization and output projection each | 14 |
+| MLP projections and dequantize/GELU/requantize | 3 |
+| Gated residuals | 3 |
+
+Intermediate tensors, including row scales, stay in XRT BOs. Strided DMA
+handles head layouts; two hidden-state BOs alternate across the residuals.
+Each launch waits for completion without host readback. At the block exit
+the CPU reads, copies and checks one `[1,1024,2048]` BF16 result. The
+standalone first/repeat took 2739/2662 ms, uploading 81,936,384/6,307,840
+bytes and downloading 4,194,304 bytes each. These are logical sync sizes,
+not physical bus traffic. The surrounding model's patch/timestep and final
+layers, RoPE table construction, FLOW conversion and Euler update are not
+part of this block. Text encoding and VAE decode remain on CPU by design.
+
+**Precision.** Instead of the two-pass candidate above, LayerNorm follows
+the measured eight-lane Welford reduction, widens intermediate multiply-adds,
+uses integer square root with FP32 rounding and applies `x * inv - mean * inv`
+before BF16 rounding. Q/K preparation applies RMSNorm and, for self attention,
+split-half RoPE. Explicit compiler-rt FP32 addition avoids differences in
+the native scalar reductions. Peano uses `-Oz` for `norm` to fit instruction
+memory and `-O2` otherwise.
+
+The first captured input alone missed a failure: sequential GEMV accumulation
+changed one `norm3.up` element on the third input and one `norm2.down` element
+on the fourth. Accumulating the high word of each BF16 pair first, as in the
+host's AVX-512 BF16 dot product, with rounded FP32 addition fixed both.
+For a separate diagnostic replay, capture the control's block 0 inputs on
+all four forwards, rerun each against the verified cache and read back each
+gated residual. All 12 BF16 arrays matched the corresponding hybrid checkpoints
+bitwise. These extra reads are excluded from the normal measurements.
+
+**Integrated run.** Repeat the preceding four-step ComfyUI protocol with
+seed `700755787614899`, using fresh processes and the same cached weights.
+Sampler times exclude model loading, text encoding and CPU VAE decode.
+
+| Path | First sampler (s) | Repeat (s) | Dispatches per image | First four forwards: hybrid checks |
+|---|---:|---:|---:|---:|
+| INT8/AIR control | 11.586 | 4.925 | 896 | 1904 |
+| NPU block 0 + 27 hybrid blocks | 22.283 | 15.442 | 988 | 1836 |
+
+All four latent hashes and all four decoded RGB hashes matched their
+respective controls. The 1836 checks cover only the remaining hybrid
+blocks. This is one seed on one host, not a general accuracy guarantee or
+a comparison with the BF16 baseline. One development process exited with
+an access violation after sampling; the cause was not established. The
+experimental runtime now releases XRT resources before interpreter teardown.
+Both final experimental processes exited normally. The next section extends
+this experiment to all 28 blocks and updates the `down` kernel.
+
+## 512x512 resident NPU chain (2026-12-19)
+
+Phase 4 runs all 28 Turbo V1.1 transformer blocks on Strix, including the
+first forward. [Measurements and hashes](evidence/air-chain-512.json).
+This is not yet NPU-only denoising: ComfyUI still performs the outer model
+operations and Euler updates on CPU. Text encoding and VAE decode remain
+on CPU by design.
+
+**Reproduce.** Use the source node from this revision, the same XDNA build
+environment and INT8/AIR dependencies as above. Use a fresh, short ASCII
+build directory outside the checkout. Do not reuse the earlier `down` ELF.
+
+```powershell
+$work = "<ABSOLUTE_CHAIN_BUILD_DIRECTORY>"
+python -B -m examples.air_block --work-dir $work
+if ($LASTEXITCODE) { throw "AIR chain build failed" }
+Remove-Item Env:ANIMA_XDNA_AIR_BLOCK_DIR, Env:ANIMA_XDNA_AIR_MLP_DIR -ErrorAction SilentlyContinue
+$env:ANIMA_XDNA_INT8_WEIGHT_CACHE = "1"
+$env:ANIMA_XDNA_AIR_CHAIN_DIR = $work
+powershell -ExecutionPolicy Bypass -File "<COMFYUI_ROOT>\run-xdna-int8.ps1"
+```
+
+Use **Load Anima XDNA (Cache-backed)** with native BF16 Turbo V1.1, no
+LoRA, 512x512 and unmasked 512-token context. Keep the launcher's profile
+settings, including `ANIMA_XDNA_ADALN_DEVICE=host`: this setting is checked
+by the parent profile, but the chain bypasses the hybrid block hooks and
+does not instantiate the four fused CPU helpers. Only the full range
+`[0,28)` is supported. To return to hybrid, remove `ANIMA_XDNA_AIR_CHAIN_DIR`
+and restart. No local build products or captured tensors are distributed.
+
+**Residency.** Before the first dispatch, the verified INT8 cache supplies
+28 distinct sets of projection weights, scales, BF16 AdaLN weights and Q/K
+parameters. Their XRT BOs total 2,117,599,232 bytes, excluding scratch and
+runtime overhead. Residency means reuse of device-accessible BOs, not storage
+of all weights in on-chip SRAM. A cache key becomes reusable only after all
+sets load. Session suspension releases the BOs; reopening repopulates them.
+The host checks cancellation between weight sets and between blocks.
+
+Each forward uploads the five inputs once and runs SiLU and text-context
+quantization once, then 29 launches per block (814 total). Two 4 MiB
+hidden-state BOs alternate across all 84 residuals. The CPU waits for each
+launch but never reads or repacks intermediate activations. Blocks 0–26
+expose metrics only. Block 27 returns one owned BF16 tensor. The hybrid
+warm-up oracle is deliberately not run inside this path.
+
+**Accuracy.** Replaying the first input with the earlier GEMV exposed the
+first mismatch in block 1, `norm2.down`. The host accumulates each 2048-wide
+dot product as four 512-wide FP32 partial sums, combining them in order.
+Across all 336 down projections, simulation of the old sequential reduction
+changed 45 BF16 elements; pairwise tree combination changed 5; ordered
+combination changed none. The new `anima_block_down_v2` implements the
+ordered reduction while preserving high-word-first BF16 pairs.
+
+For a separate diagnostic, capture the four control chain inputs and each
+block's output. Replay each input through the resident chain, reading each
+block's final residual for comparison only, never feeding it back. All 112
+BF16 outputs matched bitwise. The evidence records a digest per step over
+the concatenated 28 raw SHA-256 digests in block order. These diagnostic
+reads are **not** included in the runs below.
+
+**Normal execution.** Use the preceding four-step `common_ksampler` protocol
+with seed `700755787614899`, CFG 1, Euler/simple and CPU Qwen VAE. Run
+twice without closing the model. Compare with the [hybrid control](evidence/air-block-512.json)
+from the single-block experiment. Both final latents and decoded RGB arrays
+matched that control bitwise. This is one seed and one host, not a claim
+of general equivalence or of parity with the unquantized model.
+
+| Resident chain | Sampler (s) | CPU VAE (s) | Chain H2D bytes | Chain D2H bytes |
+|---|---:|---:|---:|---:|
+| First | 295.982 | 1.460 | 2,142,830,592 | 16,777,216 |
+| Repeat | 293.683 | 1.356 | 25,231,360 | 16,777,216 |
+
+Each image used 3,256 NPU launches. The repeat uploaded only 6,307,840
+input bytes per step and no weights. These are logical sync sizes, not
+hardware traffic counters. LayerNorm with modulation and quantization alone
+took 144.83 s of the repeat. The warm hybrid sampler took 4.925 s.
+
+## 512x512 NPU denoising loop (2026-12-19)
+
+Phase 5 runs **VAE-format input through VAE-format output** on Strix for
+Turbo V1.1. [Measurements and hashes](evidence/air-denoise-512.json).
+ComfyUI still prepares the input shape, noise and schedule on CPU. The CPU
+also runs Qwen and the Anima text adapter, prepares fixed RoPE and frequency
+tables, validates inputs, controls XRT and progress, and decodes with the
+VAE. The default path does no CPU model or sampler arithmetic between the
+input upload and final download. This is a correctness experiment, not a
+speedup.
+
+**Reproduce.** Build the Phase 4 chain as above, then the 15 denoising ELFs
+in a separate fresh, short ASCII directory with the same environment:
+
+```powershell
+$den = "<ABSOLUTE_DENOISE_BUILD_DIRECTORY>"
+python -B -m examples.air_denoise --work-dir $den
+if ($LASTEXITCODE) { throw "AIR denoise build failed" }
+$env:ANIMA_XDNA_AIR_CHAIN_DIR = "<ABSOLUTE_CHAIN_BUILD_DIRECTORY>"
+$env:ANIMA_XDNA_AIR_DENOISE_DIR = $den
+powershell -ExecutionPolicy Bypass -File "<COMFYUI_ROOT>\run-xdna-int8.ps1"
+```
+
+Use **Load Anima XDNA (Cache-backed)** with no LoRA as in Phase 4. Select
+ComfyUI's plain `euler` without options, CFG exactly 1, one positive
+conditioning with only the `[1,512,1024]` adapted text context, no mask,
+a batch-1 512x512 latent and a decreasing schedule in (0, 1] ending at 0.
+Custom sampler or prediction wrappers, patches, altered FLOW sampling,
+non-Wan21 formats and unsupported shapes are rejected. Remove both
+variables and restart to return to hybrid.
+
+**ComfyUI boundary.** `SAMPLER_SAMPLE` would miss both latent conversions.
+The `OUTER_SAMPLE` wrapper instead replaces `inner_sample` on just the
+current CFG guider and removes the override in `finally`. ComfyUI retains
+model preparation, `pre_run`, conditioning and cleanup. Anima's text
+adapter does not need a normalized latent. Bypassing the wrapper to call
+the hybrid model forward is rejected in this mode.
+
+**Device boundary.** Before mixing in noise, `nonzero` reduces the
+magnitudes of the 4,096 FP32 values per channel, ignoring the sign bit of
+zero. `latent` checks all 16 flags on device. Only an entirely empty input
+skips normalization; otherwise **all** channels use `(x - mean) / std`.
+The constants come from the active Wan21 format, with scale factor 1.
+The final Euler result needs no inverse FLOW scaling at sigma zero.
+`latent` writes `x * std + mean` into the idle Euler buffer before download.
+The input and output transforms matched ComfyUI bitwise on signed zeros,
+a single nonzero last element and a random tensor (65,536 values each).
+
+**Kernels.** `examples/air_denoise.cc` uses software FP32 arithmetic,
+integer fused multiply-add and square root, a SLEEF-style exponential,
+4-lane dot products and 8-lane LayerNorm moments. An unsplit final
+projection timed out once on the second step. `patch0/1` and `flinear0/1`
+now each cover 512 tokens using disjoint DMA offsets in the same BOs.
+Each half took 1.87–1.97 s in isolation; both complete projections matched
+the four captured hybrid steps bitwise. Keeping all contexts open then
+failed to create an AIR attention context (`0xc01e0009`). The runtime
+opens the `nonzero`, `latent` and `ingest` contexts only for their
+respective dispatches; the BOs stay resident.
+
+**Timestep features.** The NPU uses binary64 Taylor series on [0, 1] and
+rounds to FP32. The matching hybrid control uses NumPy binary64 sin/cos of the same FP32
+arguments, rounded to FP32. This is not a general correct-rounding claim.
+For the empty input the stock host vector library differed in 82, 72, 70
+and 71 of the 2,048 features. Against stock hybrid the default image had
+18.8 dB RGB PSNR (39.0 dB for the nonzero input).
+`ANIMA_XDNA_AIR_DENOISE_SINUSOID=host` is a **verification mode**, not
+NPU-only: it prepares all timestep features on the CPU before the loop
+and matches the stock hybrid control for these inputs.
+
+**Execution.** Before dispatch, upload the raw latent, noise, context,
+format parameters, tables, sigma pairs and, on first use, weights. Four
+launches prepare the initial latent and context. Each step runs 825
+launches (824 with host sin/cos), including 29 per block. The Euler update
+writes to the other of two device buffers. A final conversion makes 3,305
+launches per four-step image (3,301 with host sin/cos). Optional progress
+copies of `x0` and `x` never feed the loop. With `callback=None`, the only
+readback is the 262,144-byte FP32 VAE input.
+
+**Boundary comparison.** Use the Phase 4 prompt, seed `700755787614899`,
+four steps and Euler/simple. Run `nodes.common_ksampler` with two FP32
+inputs of shape `[1,16,1,64,64]`: zeros at `denoise=1`, and a deterministic
+nonzero input at `denoise=0.5` with flattened element `i` equal to
+`((i % 257) - 128) / 64`. The second schedule starts at 0.75, so noise
+mixing retains 25% of the normalized input rather than hiding a missing
+conversion. Run each against both hybrid controls with identical noise.
+
+Trace `CFGGuider.outer_sample`, `AIRBlock._upload`, `AIRDenoise._download`
+and `vae.decode` using raw contiguous tensor hashes. The input hash
+survived through upload. The last download, sampler result and actual VAE
+argument had identical hashes. No `BaseModel.process_latent_in/out` or
+`Wan21.process_in/out` calls occurred on the sampler thread in the six
+resident runs. The hybrid controls called both pairs for nonzero inputs
+and the output pair only for zeros. All four `x0`/`x` callback pairs,
+final latent and decoded RGB matched the respective control bitwise.
+Repeating with `latent_preview.prepare_callback` returning `None` left
+both NPU outputs unchanged. Callback hashes concatenate raw SHA-256
+digests of `x0` then `x` in step order before hashing again.
+
+| Sin/cos | Input | Callback | Sampler (s) | CPU VAE (s) | H2D bytes | D2H bytes |
+|---|---|---|---:|---:|---:|---:|
+| NPU | Nonzero, cold | Yes | 327.244 | 1.436 | 2,157,470,272 | 2,359,296 |
+| NPU | Zero, warm | Yes | 324.333 | 1.290 | 2,626,112 | 2,359,296 |
+| NPU | Zero, warm | No | 323.811 | 1.406 | 2,626,112 | 262,144 |
+| NPU | Nonzero, cold | No | 326.989 | 1.381 | 2,157,470,272 | 262,144 |
+| Host | Nonzero, cold | Yes | 328.063 | 1.489 | 2,157,503,040 | 2,359,296 |
+| Host | Zero, warm | Yes | 325.175 | 1.313 | 2,658,880 | 2,359,296 |
+
+Cold means the first sample after model loading. Sizes are logical sync
+bytes, not bus counters. In the warm NPU run with progress, the 336 block
+LayerNorm, modulation and quantization launches took 143.27 s; both
+projections together took 30.72 s. These are individual measurements on
+one machine and one seed, not evidence of general parity with BF16.
+
+## 512x512 vector block normalization (2026-12-19)
+
+Phase 6 starts with an **optional, approximate** replacement for the three
+`layer_norm_modulation` launches in each resident transformer block.
+The reference `norm` ELF, AdaLN GEMVs, final denoiser `fnorm`, attention
+and all other stages stay unchanged. [Measurements and hashes](evidence/air-fast-norm-512.json).
+
+**Reproduce.** Keep the Phase 4 chain directory and, for full NPU denoising,
+the Phase 5 denoising directory. In the same build environment, use a
+separate short ASCII directory:
+
+```powershell
+$fast = "<ABSOLUTE_FAST_BUILD_DIRECTORY>"
+python -B -m examples.air_block --work-dir $fast --stages norm_fast
+if ($LASTEXITCODE) { throw "AIR fast normalization build failed" }
+$env:ANIMA_XDNA_AIR_FAST_NORM_DIR = Join-Path $fast "norm_fast"
+powershell -ExecutionPolicy Bypass -File "<COMFYUI_ROOT>\run-xdna-int8.ps1"
+```
+
+The variable selects the directory **containing** `manifest.json` and
+`aie.elf`, not its parent. It requires `ANIMA_XDNA_AIR_CHAIN_DIR`. Only
+the selected normalization kernel is opened. A missing, incompatible or
+corrupt fast artifact is an error, not permission to retry on CPU or use
+the reference ELF. Remove the fast variable and restart to return to the
+reference chain. The default chain build does not build `norm_fast`.
+
+**Arithmetic.** For each 2,048-wide BF16 row, 32-lane products accumulate
+the sum and sum of squares in FP32. If the variance estimate is at most
+0.001 times the squared mean, recompute from centered BF16 values to avoid
+cancellation. Use `invsqrt` with epsilon `1e-6`. Split the normalization
+gain and reciprocal quantization scale into three BF16 terms, accumulating
+from smallest to largest. Round the modulation factor, normalized value,
+product and shifted value to BF16. Divide the row peak (floored at `1e-12`)
+by 127 for the FP32 scale. Adding `1.5 * 2^23` to the scaled values gives
+unit FP32 spacing; pack the low bytes without saturation. Reduction order
+and reciprocal arithmetic differ from the CPU-compatible reference.
+
+**Routing.** Eight independent column streams use four cores each. A
+column splits 32 tokens across four cores; each core receives the shift
+and scale and eight tokens in one transfer. It reuses the modulation
+factor, then returns 4,096 packed words and eight scale words together.
+Four separate memtile buffers per column let two shim streams drain values
+and scales into the existing BOs. A shared output buffer timed out, as
+did a sequential parameter refeed lowered to only one shim transfer.
+Explicitly emitting four transfers per column worked. No extra XRT
+dispatch, CPU normalization or intermediate download is required.
+
+**Matched stage timings.** Replay block 0's three inputs (the block input
+and the first two residual outputs) on each of four captured steps. For
+each input precompute the corresponding pair of AdaLN linear layers plus
+`temb` once and pass the same BF16 tensors to both implementations.
+Time the 10-thread CPU `F.layer_norm(..., (2048,), eps=1e-6)` and AVX-512
+`FusedIO.modulate_quantize` together. Time `AIRBlock._dispatch` from run
+construction through `wait2` with resident BOs, excluding diagnostic
+uploads and reads. Neither side includes the AdaLN GEMVs. Discard the
+initial call and four warmups per input before 28 measured repetitions
+each. Repeat with alternating CPU/NPU calls after four warmup pairs.
+
+| 336 calls per device | CPU median / p95 (ms) | NPU median / p95 (ms) |
+|---|---:|---:|
+| Separate bursts | 0.426 / 0.580 | 1.079 / 1.141 |
+| Alternating | 0.446 / 0.613 | 1.146 / 1.225 |
+
+CPU parity was **not** reached. In a separate continuous 100-call test
+after 11 warmups, a control copying every other 64-byte input vector
+and emitting unit scales with the same DMA schedule took 0.571 ms median;
+the vector kernel took 0.783 ms. These include host launch, data movement
+and device work, not a measurement of fixed XRT overhead. Do not subtract
+the control from the end-to-end timings.
+
+**Full loop.** The Phase 5 zero input, same noise, NPU sin/cos and no
+progress callbacks gave the following warm runs. The reference is the
+previously recorded run, not a new paired series. Times exclude CPU VAE.
+
+| Kernel | 336 block normalization calls (s) | Mean per call (ms) | Sampler (s) |
+|---|---:|---:|---:|
+| Reference | 143.046 | 425.733 | 323.811 |
+| Fast | 0.345 | 1.027 | 184.458 |
+
+Both ran 3,305 dispatches with 2,626,112 logical H2D bytes and just the
+final 262,144-byte download. The stage was 414x faster; the sampler was
+43.0% shorter. The stage now accounts for under 0.2% of the sampler.
+Q/K/V preparation alone took 69.88 s in the fast run.
+
+**Numerical comparison.** In a separate diagnostic run, read back both
+inputs and outputs at every block normalization and recompute the CPU
+result on those same inputs without feeding it back. Of 704,643,072 INT8
+entries, 5,846 differed by one and none by more; one of 344,064 FP32
+scales differed. Maximum per-call relative L2 error after dequantization
+was 0.103%. This is a local comparison, not an error bound across steps.
+The diagnostic and normal fast runs produced identical latent and RGB
+bytes. Against the reference NPU run the final latent relative L2 error
+was **31.76%** and RGB PSNR was **17.83 dB**. Hair and clothing details
+changed despite the small local differences. One seed does not establish
+perceptual equivalence or general quality.
+
+## 512x512 vector QKV preparation (2026-12-19)
+
+The second Phase 6 opt-in replaces `heads` and `heads512` in the resident
+chain. It does **not** change the INT8 projection GEMMs, AIR attention,
+AV quantization or how the fixed RoPE table is made. It is independent of
+fast block normalization. [Measurements and hashes](evidence/air-fast-qkv-512.json).
+
+**Reproduce.** Keep the Phase 4 chain and Phase 5 denoising directories.
+For the measured comparison, also keep the preceding `norm_fast` selection
+on both sides. Build in a short ASCII path in the same AIR/Peano environment:
+
+```powershell
+$qkv = "<ABSOLUTE_FAST_QKV_BUILD_DIRECTORY>"
+python -B -m examples.air_block --work-dir $qkv --stages heads_fast heads512_fast
+if ($LASTEXITCODE) { throw "AIR fast QKV build failed" }
+$env:ANIMA_XDNA_AIR_FAST_QKV_DIR = $qkv
+powershell -ExecutionPolicy Bypass -File "<COMFYUI_ROOT>\run-xdna-int8.ps1"
+```
+
+Unlike the single `norm_fast` directory, `$qkv` is the **parent** of
+`heads_fast` (1,024 tokens) and `heads512_fast` (512 tokens). Each must
+contain its own manifest and `aie.elf`. The runtime checks both kinds,
+shapes, kernel symbols and ELF digests before opening XRT contexts. No
+fallback or extra contexts: only the selected pair is opened. The default
+chain build still emits the reference pair. Remove the QKV variable and
+restart to restore it. Rebuilding the fast pair in another directory gave
+identical objects and ELFs. Moving shared vector helpers to `air_vector.h`
+also preserved the `norm_fast` object, all 32 core ELFs and the comparison
+results for its 15 replay cases, though that rebuild's outer ELF differed.
+The full runs below used the original measured `norm_fast` ELF.
+
+**Arithmetic and layout.** Split 32 INT32 accumulators into unsigned low
+and signed high halves. Construct FP32 values with mantissa units of one
+and 65,536 respectively, remove their biases, then add. This avoids a
+single-bias conversion that would lose large dot products. Multiply first
+by the row scale, then by the channel scales with Peano's
+`mul_elem_32_accuracy_safe`, and round to BF16. V stops here. For each
+128-wide Q/K head, accumulate squares in 32 FP32 lanes, combine four
+groups of eight and sum lanes in order. Apply `invsqrt` with epsilon
+`1e-6`, round to BF16, apply the BF16 norm weights and round again.
+Self-attention Q/K also rotate paired 64-wide halves, using each half's own
+cosine and sine values. The inverse and rotary factors each use three BF16
+components with FP32 accumulation. This is approximate even with the
+reference reduction order.
+
+Eight columns each process eight tokens per group, two per core. One shim
+stream carries the accumulators; the other sends 2,048 weight scales, 88
+words of padded norm weights and mode, eight row scales and eight rotary
+rows. The column memtile distributes the shared prefix plus each core's
+two rotary and accumulator rows. The return DMA transposes the four
+cores' results to contiguous BF16 `[16, tokens, 128]` for the existing
+attention BOs. The six XRT arguments and launch counts are unchanged.
+
+**Isolated replay.** Recreate the two attention inputs at block 0 from
+the block input and first residual at each of four captured steps. Use
+the corresponding BF16 AdaLN parameters, quantize the modulated activations
+and context, then form INT32 projections with the cached INT8 weights.
+Exclude this setup, uploads and diagnostic reads. Compare the same tensors
+with `prepare_reference` and time three resident NPU launches through
+`wait2` versus one 10-thread AVX-512 `FusedAttention.prepare` into
+preallocated outputs. After four warmups per burst, measure 28 repetitions
+per input (112 triples per row below). Times are median / p95 in ms.
+
+| Q/K/V | CPU | NPU |
+|---|---:|---:|
+| Self, 1024/1024/1024 | 1.373 / 1.583 | 5.092 / 5.289 |
+| Cross, 1024/512/512 | 0.824 / 0.961 | 4.181 / 4.394 |
+
+The NPU is still slower than the fused CPU stage in isolation. Its benefit
+here is relative to the scalar **NPU** path, without an intermediate host
+round trip. For the 24 replay outputs, changing from fast products and
+tree reduction to the selected arithmetic reduced numerical differences
+from 415 to 216 out of 41,943,040 BF16 values. Separate probes used zeros,
+signed 16-bit boundaries, large dot products, a last-channel impulse and
+different rotary halves. Unit-scale V matched numerically at both token
+counts, including INT32 minimum and maximum.
+
+**Full loop.** Use the same 512x512 Turbo V1.1 prompt, seed
+`700755787614899`, zero input, noise, NPU timestep features and four
+Euler/simple steps at CFG 1 without progress callbacks. Compare one warm
+run against the preceding recorded warm run, not an interleaved series.
+Sampler time excludes text encoding and CPU VAE decode.
+
+| Warm run | Self preparation (s) | Cross preparation (s) | Total preparation (s) | Sampler (s) |
+|---|---:|---:|---:|---:|
+| Fast block norm | 47.280 | 22.601 | 69.881 | 184.458 |
+| Fast block norm + fast QKV | 0.499 | 0.397 | 0.896 | 115.195 |
+
+The 672 calls were **78.0x faster** in aggregate. The sampler was 37.5%
+shorter than with fast normalization alone and 64.4% shorter than the
+323.811 s Phase 5 reference. Both warm runs used 3,305 dispatches,
+2,626,112 logical H2D bytes and only the final 262,144-byte download.
+CPU VAE decode took 1.284 s with both fast stages.
+
+**Accuracy.** In a separate diagnostic run, read back the actual inputs and
+outputs of each Q/K/V triple and recompute `prepare_reference` without
+feeding CPU results back. All outputs were finite. Across 1,174,405,120
+BF16 values, 6,616 differed numerically; another 6,158,756 differed only
+in the sign of zero. The maximum per-call relative L2 error was 0.0101%.
+Diagnostic and normal runs agreed byte-for-byte on latent and RGB.
+Compared with fast normalization alone, however, final latent relative
+L2 error was **33.07%** and RGB PSNR **17.29 dB**. The framing was similar
+but hair, clothing and blossoms changed. This one seed does not establish
+equivalent image quality.
+
+## 512x512 vector projections, residuals and GELU (2026-12-19)
+
+The third Phase 6 opt-in replaces six kernels in the full NPU denoising
+loop. It does not replace the INT8 GEMMs, attention or Euler update.
+[Measurements and hashes](evidence/air-fast-denoise-512.json).
+
+**Reproduce.** Keep the Phase 4 chain and Phase 5 denoising directories
+and the same optimized INT8/AIR profile. For the measured comparison,
+keep fast block normalization and fast QKV enabled on **both** sides.
+Use the same AIR/Peano environment and a short ASCII build path:
+
+```powershell
+$fast = "<ABSOLUTE_FAST_DENOISE_BUILD_DIRECTORY>"
+python -B -m examples.air_denoise --work-dir $fast --stages patch0_fast patch1_fast flinear0_fast flinear1_fast
+if ($LASTEXITCODE) { throw "AIR fast projection build failed" }
+python -B -m examples.air_block --work-dir $fast --stages residual_fast mlp_fast
+if ($LASTEXITCODE) { throw "AIR fast residual and GELU build failed" }
+$env:ANIMA_XDNA_AIR_FAST_DENOISE_DIR = $fast
+powershell -ExecutionPolicy Bypass -File "<COMFYUI_ROOT>\run-xdna-int8.ps1"
+```
+
+Each of the six subdirectories must contain its own `manifest.json` and
+`aie.elf`. A missing or incompatible kernel is an error, not a fallback.
+The default builds still emit the reference stages. Remove only the new
+variable and restart to restore them. The two earlier fast settings are
+independent. No extra XRT contexts or intermediate host copies are needed.
+
+**Arithmetic and placement.** The eight-core input and output projections
+still write two 512-token halves into one BO each. For the input, a
+strided weight DMA reads the first 64 BF16 coefficients of each 68-wide
+row, skipping four zero mask inputs. Both kernels split FP32 operands into
+three BF16 components and accumulate across 32 FP32 lanes. Their reduction
+order differs from the reference. Output projection stays FP32 until the
+existing unpatchify and Euler kernel.
+
+Gated residuals reuse the 32-core QKV schedule but return token-major
+rows. Each core gets two hidden and accumulator rows, channel scales,
+the gate slice of the modulation BO and the group's row scales. Round
+to BF16 after dequantization, gate multiplication and residual addition.
+
+For GELU each of 32 cores receives one 8,192-wide row in four 2,048-wide
+parts, then quantizes the entire row with one FP32 scale. Emit the four
+scale transfers explicitly and drain INT8 values and scales separately
+through the column memtile. The BF16 erf-GELU table has 3,328 signed
+entries. On Strix `vldb.4x16`, duplicating 128-bit groups returned the
+wrong entries; duplicating each **256-bit** group fixed the gather.
+For values with magnitude half the row maximum, compute the reference
+division once per row and select its signed INT8 result. This avoids
+rounding to the wrong side of 63.5 with a reciprocal. On the same random
+probe, this reduced code differences from 1,367 to 1 out of 8,388,608.
+
+**Device checks.** Replay both projections for four captured steps.
+Initialize the destination with NaNs and check that either half alone
+writes only its own tokens. Exercise signed INT32 extrema, zero and
+negative gates, nonfinite or nonpositive row scales, both signs of every
+GELU table entry and half-peak ties for all 128 BF16 significands.
+Rebuilding in another directory reproduced all six objects, all 96 core
+ELFs and the numerical summaries for all 12 replay cases. Two outer ELFs
+(`flinear1_fast`, `residual_fast`) differed. After sharing vector helpers,
+the 15 normalization and 30 QKV replay summaries matched the previous
+builds. The full comparison used the earlier measured norm and QKV ELFs.
+
+**Full loop.** Compare one warm run with the preceding recorded warm run,
+not an interleaved series. Use Turbo V1.1 at 512x512, the same blossom
+prompt and seed `700755787614899`, zero initial latent, identical noise
+and sigmas, NPU timestep features, four Euler/simple steps, CFG 1 and no
+progress callbacks. Stage times include XRT launch through `wait2`.
+Sampler time excludes model preparation, text encoding and CPU VAE decode.
+
+| Stage | Launches | Fast norm + QKV (s) | Plus all six kernels (s) |
+|---|---:|---:|---:|
+| Input projection | 8 | 15.248 | 0.058 |
+| Output projection | 8 | 15.663 | 0.085 |
+| Gated residuals | 336 | 26.526 | 0.459 |
+| GELU and requantization | 112 | 25.333 | 0.523 |
+| Selected stages | 464 | 82.770 | 1.125 |
+| Entire sampler | 3,305 | 115.195 | 33.019 |
+
+The sampler took **71.3% less time** than the preceding fast run and
+**89.8% less** than the 323.811 s Phase 5 reference. Both warm runs
+uploaded 2,626,112 logical bytes and downloaded only the final 262,144-byte
+latent. CPU VAE decode took 1.569 s in the new run. The largest remaining
+groups were the block AdaLN up projections (10.732 s) and AV layout and
+quantization (10.144 s).
+
+**Accuracy.** In a separate diagnostic run, read each operation's own
+inputs and outputs, comparing both projection halves together. Recompute
+the four operations on CPU without feeding results back. All 456 output
+groups were finite. GELU matched all 939,524,096 INT8 codes and 114,688
+FP32 scales. Residuals differed at 12 of 704,643,072 BF16 values. Maximum
+per-call relative L2 errors were 0.00307% for input projection, 0.0000186%
+for output projection and 0.0000907% for residuals. The diagnostic and
+normal runs produced identical latent and RGB bytes. Against fast norm
+and QKV alone, however, final latent relative L2 error was **29.69%** and
+RGB PSNR **18.11 dB**. A hand appeared near the collar and the ribbon
+changed color. This one seed does not establish equivalent quality.
+
+## 512x512 four-step NPU denoising (2026-12-19)
+
+The fourth Phase 6 option batches timestep-dependent projections, caches
+their results and replaces AV layout/quantization and final LayerNorm.
+[Measurements and hashes](evidence/air-fast-steps-512.json).
+
+**Reproduce.** Keep the Phase 4 and 5 directories and the optimized
+INT8/AIR profile. For the measured setup also keep `ANIMA_XDNA_AIR_FAST_NORM_DIR`,
+`ANIMA_XDNA_AIR_FAST_QKV_DIR` and `ANIMA_XDNA_AIR_FAST_DENOISE_DIR` set as
+above. Build into a fresh short ASCII path in the same AIR/Peano environment:
+
+```powershell
+$steps = "<ABSOLUTE_FAST_STEPS_BUILD_DIRECTORY>"
+python -B -m examples.air_block --work-dir $steps --stages av_fast
+if ($LASTEXITCODE) { throw "AIR AV build failed" }
+python -B -m examples.air_denoise --work-dir $steps --stages fnorm_fast tlin1_4 tlin2_4 adown_4 aup_4 down_4 up_4
+if ($LASTEXITCODE) { throw "AIR four-step build failed" }
+$env:ANIMA_XDNA_AIR_FAST_STEPS_DIR = $steps
+$env:ANIMA_XDNA_AIR_DENOISE_SINUSOID = "npu"
+powershell -ExecutionPolicy Bypass -File "<COMFYUI_ROOT>\run-xdna-int8.ps1"
+```
+
+Use the cache-backed Turbo V1.1 model without LoRA, batch 1, 512x512,
+Euler/simple, four steps and CFG 1. The flag requires the full NPU
+denoising loop and all eight compatible manifests and ELFs. The original
+experiment required four steps; the current runtime groups variable-length
+schedules into four-row batches. Remove the flag and restart to restore the
+single-step kernels. The other fast options are independent. With this
+flag off, a repeat of the preceding configuration reproduced its 3,305
+dispatches and exact latent and RGB hashes.
+
+**Schedule.** All four time inputs are known before denoising. Generate
+sin/cos, RMSNorm and SiLU for each using XRT sub-BOs, then share a weight
+tile across all four rows in each of 172 GEMMs instead of 688 GEMVs.
+The two time MLP and two final AdaLN projections use FP32 inputs split
+into three BF16 components and four FP32 accumulators. The final up
+projection uses the first 4,096 values of each **6,144-wide** bias row.
+For the 84 block down/up pairs, pack BF16 weights once on upload as
+`[N/8,K,8]`. The 4x8 outer product uses all 32 lanes, odd/even K pairs
+and at most 512 terms per partial sum. Round to BF16 before and after
+adding the time bias. Dynamic 128-bit extracts duplicated rows 2 and 3
+into rows 0 and 1 on this Peano build; use four constant indices.
+
+Cache **one** complete set of modulations, not hidden states or images:
+84 four-row BF16 matrices of width 6,144 and one four-row FP32 matrix
+of width 4,096 (4 MiB total). Each block reads the same row for both
+normalization and the residual gate. The key includes the resident block
+identity, pre/post weight digest and exact FP32 schedule bytes. The
+verification-only host sinusoid mode also keys on the actual feature
+bytes. Invalidate before replacing buffers, publish only after a finite
+final download, and release with the resident session. On a hit, skip
+all 184 time dispatches. Euler still consumes fresh sigma pairs.
+`last_denoise.time_cache_hit` is `true`, `false` or `null` (cache disabled).
+Grouped preparation precedes `step_ms` and is included in `total_ms`.
+
+AV uses 32 cores. A strided input DMA reads BF16 `[16,1024,128]` in
+token order, followed by the same half-peak tie correction as fast GELU.
+The eight-core final LayerNorm subtracts the mean before squaring,
+uses epsilon `1e-6` and keeps normalization, scale and shift in FP32.
+No new resident contexts or intermediate host synchronizations are needed.
+
+**Full loop.** Use the previous blossom prompt, seed `700755787614899`,
+zero latent, denoise 1, NPU sin/cos and no progress callback. Time
+`common_ksampler`, excluding model preparation, text encoding and CPU
+VAE decode. The first call includes device setup and weight upload, not
+building the INT8 cache. Clear just the schedule key for a forced miss,
+then run three identical hits without clearing it. Stage totals include
+XRT dispatch through `wait2`; the hit column is the middle run by sampler
+time. The previous fast run and hybrid control are historical, not
+interleaved with these runs.
+
+| Seconds unless noted | Previous warm | First call | Resident miss | Resident hit |
+|---|---:|---:|---:|---:|
+| Time features and all AdaLN | 16.202 | 0.344 | 0.349 | 0 |
+| AV layout and quantization | 10.144 | 0.192 | 0.194 | 0.193 |
+| Final LayerNorm | 1.314 | 0.056 | 0.054 | 0.053 |
+| Dispatches | 3,305 | 2,789 | 2,789 | 2,605 |
+| Entire sampler | 33.019 | 7.739 | 5.528 | 5.283 |
+
+Hits took 5.310, 5.283 and 5.230 s, a median **84.0% shorter** than
+the preceding fast run and **7.3% longer** than the 4.925 s hybrid
+control. CPU VAE decode took 1.331 s on the median sampler run. Each
+normal run downloaded only the 262,144-byte latent. Changing just the
+seed, then just the prompt relative to baseline, produced two different
+images. Each hit matched its forced recomputation in latent and RGB
+bytes. Denoise 0.5 and then restoring 1.0 both missed, as expected for
+a one-entry cache. Restoring 1.0 reproduced the original result.
+
+**Numerical checks.** Replay four captured timesteps plus synthetic
+zero, near-constant, outlier and signed tie rows; check that nonfinite
+AV inputs flag their scales. Rebuilding produced matching objects and
+88 core ELFs for the eight new kernels. Five outer ELFs differed, but all
+18 replay output summaries matched. The 15 earlier fast block norm cases
+also reproduced their error summaries.
+
+In a separate diagnostic miss, read each kernel's inputs and outputs
+and compare with CPU operations on those inputs, never writing the CPU
+results back. All 400 groups were finite. AV matched all 469,762,048
+INT8 codes and 229,376 FP32 scales. The 168 block GEMMs differed in
+57 BF16 values; maximum per-call relative L2 error was 0.01552%.
+Final LayerNorm's maximum was 0.00000883%. The diagnostic latent and
+RGB matched normal execution. Against the **previous** fast mode, final
+latent relative L2 was **33.96%**, RGB MAE **19.29** and PSNR **16.91 dB**.
+The hand near the collar disappeared and the ribbon changed from blue
+to red. The cache itself did not introduce these differences. One seed
+does not establish quality equivalence.
+
+## Cache-backed loader execution modes (2026-12-19)
+
+The existing `LoadAnimaXDNACache` node now selects `Hybrid` (default),
+`NPU Fast` or `NPU Reference` per MODEL. Use the [kernel layout and
+build commands](../comfyui_xdna_nodes/README.md#npu-preset-installation)
+with the INT8/AIR profile, not the process-wide experiment variables.
+Switching to a different NPU preset releases the previous XRT session;
+returning to Fast requires another weight upload and schedule fill.
+
+**Installed workflow check.** The standalone launcher and registered
+Desktop instance shared the same node, Python environment and 42 extra
+ELFs. Start them separately, using isolated ports and output directories.
+The second run used the instance's environment, launch arguments and
+model directories, not the Desktop window. On both servers a headless
+browser loaded `examples/workflows/anima_xdna_cache_backed_1024.json`
+unchanged: the first four widgets and MODEL connection survived, the new
+combo defaulted to Hybrid, and all three choices serialized correctly.
+
+For generation, use the same prompt at **512x512**, Turbo V1.1, Euler/simple,
+CFG 1, four steps, batch 1, no LoRA. Keep the normal progress callback,
+save the latent and PNG, and change the seed by one for the second Fast
+sample. Warm `last_denoise.total_ms` was **5.385 s** via the launcher
+and **5.271 s** with Desktop settings (one sample each, not a benchmark
+comparison). The corresponding server prompt times were 7.15 and 6.77 s.
+The two launches matched in raw latent and decoded RGB bytes at both
+Fast seeds and in Hybrid. The launcher also reproduced the reference
+result, restored the Fast result after switching back, and, before the
+variable-step update, rejected a three-step Fast prompt.
+[Checks and hashes](evidence/loader-execution-modes-512.json).
+
+## Variable-step NPU Fast (2026-12-19)
+
+Use the same installed workflow and change KSampler `steps`. The Fast
+runtime accepts any valid Euler schedule: at least one step, with strictly
+decreasing FP32 sigmas from at most 1 to a final zero. No new ELFs are
+needed. The four rows are a kernel layout, not a step count. For five
+steps the second group projects step 5 four times but consumes only its
+first row. No padding row runs the 28 blocks, Euler update or callback.
+
+Cache the most recent complete schedule through 32 steps (eight groups,
+32 MiB of modulation buffers). Above 32, compute each group immediately
+before use and overwrite the same four-row slot; `time_cache_hit` is
+`null`. Returning to a shorter schedule then requires a fresh fill.
+With NPU sin/cos, expect 5 fixed dispatches, 650 per actual step and
+184 per group of up to four steps on a miss or when streaming.
+
+**Installed workflow check.** Keep the progress callback and seed
+`700755787614899` from the preceding check. Run the
+[recorded sequences](evidence/air-variable-steps-512.json) in separate
+processes using the launcher and the registered Desktop backend settings.
+All 15 samples produced finite latents and 512x512 images. The two
+launches matched in latent and RGB bytes at 3, 4 and 5 steps. Four steps
+also matched the previous fixed-step implementation. At five steps,
+changing the seed and restoring it reused both groups and reproduced
+the uncached result. The 32-step repeat skipped 1,472 dispatches; the
+33-step run streamed nine groups and performed 33 Euler updates.
+These are functional checks, not a comparison of image quality or speed.
 
 ## Public verification ladder
 

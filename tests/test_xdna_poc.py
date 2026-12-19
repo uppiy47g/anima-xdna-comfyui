@@ -1293,21 +1293,28 @@ class XDNAPocUnitTests(unittest.TestCase):
         import numpy as np
         from types import SimpleNamespace
 
+        from anima_xdna_poc.errors import ExecutionFailure
         from anima_xdna_poc.xdna import _ResidentKernelRunner
+
+        syncs = []
 
         class Buffer:
             def __init__(self, size):
                 self.storage = bytearray(size)
 
+            def size(self):
+                return len(self.storage)
+
             def map(self):
                 return self.storage
 
-            def sync(self, _direction):
-                pass
+            def sync(self, direction):
+                syncs.append((direction, self))
 
         class Run:
-            def set_arg(self, _index, _buffer):
-                pass
+            def set_arg(self, index, buffer):
+                if index == 0:
+                    self.input = buffer
 
             def start(self):
                 pass
@@ -1350,6 +1357,26 @@ class XDNAPocUnitTests(unittest.TestCase):
 
         self.assertEqual(profile["h2d_bytes"], arrays[0].nbytes + arrays[1].nbytes)
         self.assertEqual(profile["d2h_bytes"], arrays[2].nbytes)
+
+        runner.dynamic_bos = None
+        syncs.clear()
+        weights = np.zeros((4, 3), dtype=np.int8)
+        template = np.empty((2, 3), dtype=np.int32)
+        args = ([None, weights, template], "int8", {1}, {2}, 2)
+        with self.assertRaisesRegex(ExecutionFailure, "Bound INT8"):
+            runner.start(*args, bound_input=Buffer(7))
+        external = Buffer(8)
+        pending = runner.start(*args, bound_input=external)
+        self.assertIs(pending["run"].input, external)
+        output, profile = runner.finish_device(pending)
+        self.assertIs(output, pending["output_bo"])
+        self.assertEqual(syncs, [(1, runner.weight_bos["int8"][1])])
+        self.assertEqual((profile["h2d_bytes"], profile["d2h_bytes"]), (weights.nbytes, 0))
+        syncs.clear()
+        runner.finish_device(runner.start(*args, bound_input=external))
+        self.assertEqual(syncs, [])
+        runner.run([np.ones((2, 4), dtype=np.int8), weights, template], "int8", {1}, {2}, 2)
+        self.assertEqual(syncs, [(1, runner.dynamic_bos[1]), (2, output)])
 
     def test_selects_canonical_key_before_suffix_fallback(self):
         canonical = "diffusion_model.blocks.0.self_attn.q_proj.weight"

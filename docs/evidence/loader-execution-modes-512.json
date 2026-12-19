@@ -1,0 +1,52 @@
+{
+  "date": "2026-12-19",
+  "node": "LoadAnimaXDNACache",
+  "configuration": {
+    "profile": "int8-attn-l1k64-nq8pp",
+    "workflow": "anima_xdna_cache_backed_1024.json",
+    "size": [512, 512],
+    "seed": 700755787614899,
+    "warm_seed_offset": 1,
+    "steps": 4,
+    "progress": true,
+    "additional_elfs": {"chain": 10, "denoise": 15, "fast": 17},
+    "desktop_scope": "Registered backend settings and headless ComfyUI frontend, not the Desktop window"
+  },
+  "launcher": {
+    "sequence": ["omitted", "NPU Fast", "NPU Fast", "Hybrid", "NPU Reference", "NPU Fast"],
+    "fast_time_cache_hits": [false, true, false],
+    "fast_dispatches": [2789, 2605, 2789],
+    "fast_denoise_ms": [8418.5695, 5384.8942, 7292.351],
+    "warm_prompt_s": 7.15,
+    "reference_denoise_ms": 331405.1466,
+    "reference_dispatches": 3305,
+    "three_step_fast_rejected": true
+  },
+  "desktop_settings": {
+    "sequence": ["NPU Fast", "NPU Fast", "Hybrid"],
+    "fast_time_cache_hits": [false, true],
+    "fast_dispatches": [2789, 2605],
+    "fast_denoise_ms": [7807.2335, 5271.3076],
+    "warm_prompt_s": 6.77
+  },
+  "sha256": {
+    "hybrid_and_omitted": {
+      "latent": "4e4de4471ee4c36249a491d21676304c175f43b03ffe64d896df612cea2f8559",
+      "rgb": "e15a473efb7bc04da8532c078458a8047abaff6282e5755c885342db8a3457b6"
+    },
+    "fast_and_restored": {
+      "latent": "0cce0f318180fbae58c4a069919c5361f1677a01fc73ecd4f755afd7d0d7a3a3",
+      "rgb": "490eefb93b63cbf7885360531f4bd81e8555d85925499f796539c8079d43b649"
+    },
+    "fast_warm_seed": {
+      "latent": "99c07ecbb970ed2c5585d62d3f2d10a5883bf0796af4671eb7c72bb4f7394ede",
+      "rgb": "bb405a02f43df8590fdf2ad47ae270185e720732bbd9ea700f5506526f6dcabe"
+    },
+    "reference": {
+      "latent": "be826fa36bb12dea2ca71fa2ec2c15d741e602144ac5bb0d606e99763e4b3741",
+      "rgb": "be9537f10d4e4eed3c4e8177aebfb9aea54c1025de68d44d984d1400bb7a9240"
+    },
+    "prompt_harness": "65aa91f425883bbc4a152ffc7c86038022ba0b58c648e9e19add031f2f498619",
+    "frontend_harness": "61fc18c5ca532fcf16a42aef7532124113eef1b1f1a32e4eca9ed69bcfeaa6f0"
+  }
+}

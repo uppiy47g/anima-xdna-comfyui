@@ -1,0 +1,95 @@
+{
+  "date": "2026-12-19",
+  "status": "experimental_approximate_four_step_resident_denoising",
+  "configuration": {
+    "same_as": "air-fast-denoise-512.json#configuration",
+    "baseline": "air-fast-denoise-512.json#warm.fast",
+    "opt_in": "ANIMA_XDNA_AIR_FAST_STEPS_DIR",
+    "keep_enabled": ["ANIMA_XDNA_AIR_FAST_NORM_DIR", "ANIMA_XDNA_AIR_FAST_QKV_DIR", "ANIMA_XDNA_AIR_FAST_DENOISE_DIR"],
+    "seed": 700755787614899,
+    "sigmas": [1.0, 0.8999999761581421, 0.75, 0.5, 0.0],
+    "progress": false,
+    "sinusoid": "npu",
+    "schedule_cache_entries": 1,
+    "modulation_bytes": 4194304,
+    "av_cores": 32,
+    "final_norm_and_gemm_cores_each": 8,
+    "block_weight_layout": "[N/8,K,8] BF16"
+  },
+  "sha256": {
+    "av_fast": "a0ac49b8c5d67cbfbdd495ab0b6f33510792895e6a77914a5d488141ba36a488",
+    "fnorm_fast": "5fe5d2ab17dc84dc426d77841519f52663171a733c3036e341022b204469fb66",
+    "down_4": "f15a4aad8e7d02fc42393b15667fd0e3082d7ce61837da5a9b6734d25497a59a",
+    "up_4": "67c1db6dfe58e0feff23ade3caa295375a9b49fad0d5fb0b5fc9abb20f142d93",
+    "tlin1_4": "19b13fea605221183fc6dd7a8916af6fcc867c3b21a3c9e50d690d45711a02df",
+    "tlin2_4": "e7c0ef53ec54f73d5fd152517135b29625f617b40e6fb0d5c43723afaffa9648",
+    "adown_4": "2ce79bc7c1a2cb19a2a9626d0ffbc37a0b47580fc4a8d789c080bd4c76de53a5",
+    "aup_4": "06830cf259336a82aa73437fe5cf31def89651977dea5555d7c5c48306d02c60",
+    "stage_harness": "acc0daea17eae054c669a910be262698e57eba32ead2d7bbaab3a2eefbc0825b",
+    "stage_replay": "ffd3a000849507845be01aca93fb4b24b9f5a0cdc41cfcf5f6345e4dd712bd0a",
+    "denoise_harness": "92c3a22f50ecf0336fe6dc9c684426b1b1318decf6c405b14d56eae7e600b2c3",
+    "diagnostic_checks": "015079e6fc2f161870cfa3a5852be158ab8e357603f2d18b5bca69b05052fc33",
+    "comparison_png": "569ba57e5f80d539dae12f45c5a225c12eaa35eb9e4470a7e39adecbbf329131"
+  },
+  "isolated_replay": {
+    "warmups": 4,
+    "repetitions_first_input": 20,
+    "median_ms_resident_bos": {
+      "av_fast": 0.95365, "fnorm_fast": 13.2233, "down_4": 1.0648, "up_4": 1.90585,
+      "tlin1_4": 16.5909, "tlin2_4": 38.24845, "adown_4": 2.5635, "aup_4": 2.49635
+    },
+    "rebuild": {
+      "matching_objects": 8, "matching_core_elfs": 88, "matching_output_summaries": 18,
+      "different_outer_elfs": ["adown_4", "aup_4", "fnorm_fast", "tlin1_4", "tlin2_4"],
+      "matching_prior_norm_cases": 15
+    }
+  },
+  "sampler": {
+    "excludes": ["model preparation", "text encoding", "VAE decode", "diagnostic readbacks"],
+    "d2h_bytes_each": 262144,
+    "cpu_wan21_calls_each": 0,
+    "previous_warm": {
+      "sampler_s": 33.018522, "dispatches": 3305, "time_gemvs": 688,
+      "time_path_ms": 16202.105, "av_ms": 10144.3596, "final_norm_ms": 1314.028
+    },
+    "first": {
+      "sampler_s": 7.739004, "cpu_vae_s": 1.360956, "dispatches": 2789, "h2d_bytes": 2157470272,
+      "time_path_ms": 343.9641, "av_ms": 191.9015, "final_norm_ms": 56.1984
+    },
+    "resident_miss": {
+      "sampler_s": 5.527654, "cpu_vae_s": 1.374968, "dispatches": 2789, "h2d_bytes": 2626112,
+      "time_path_ms": 349.0034, "time_gemms": 172, "time_gemm_ms": 275.1025,
+      "block_gemm_ms": 196.0323, "av_ms": 194.3622, "final_norm_ms": 53.5849
+    },
+    "resident_hit": {
+      "runs_s": [5.309714, 5.282521, 5.229889],
+      "median_s": 5.282521, "cpu_vae_s_on_median_run": 1.331374, "dispatches": 2605, "h2d_bytes": 2622016,
+      "time_path_ms": 0, "time_gemms": 0, "av_ms": 192.518, "final_norm_ms": 52.9612
+    },
+    "historical_hybrid_s": 4.924694,
+    "latent_sha256": "0cce0f318180fbae58c4a069919c5361f1677a01fc73ecd4f755afd7d0d7a3a3",
+    "rgb_uint8_sha256": "490eefb93b63cbf7885360531f4bd81e8555d85925499f796539c8079d43b649",
+    "vs_previous_fast": {"latent_relative_l2": 0.339565963, "rgb_uint8_mae": 19.286507, "rgb_uint8_psnr_db": 16.906165}
+  },
+  "reuse": {
+    "first_miss_hits_and_diagnostic_identical_latent_and_rgb": true,
+    "seed_plus_one": {"hit_s": 5.400391, "forced_miss_s": 5.54614, "changed_image": true, "identical_hit_miss_latent_and_rgb": true},
+    "different_prompt": {"hit_s": 5.282155, "forced_miss_s": 5.630512, "changed_image": true, "identical_hit_miss_latent_and_rgb": true},
+    "denoise_half": {"sigmas": [0.75, 0.6428571343421936, 0.5, 0.30000001192092896, 0.0], "miss_s": 5.630116},
+    "restore_original": {"miss_s": 5.625168, "identical_original_latent_and_rgb": true},
+    "option_off_matches_previous_fast_latent_and_rgb": true
+  },
+  "diagnostic_on_fast_trajectory": {
+    "reference": "CPU per-step linear, SiLU, modulation, LayerNorm and row quantization on each operation's own inputs; no CPU feedback",
+    "groups": 400,
+    "nonfinite_values": 0,
+    "av": {"calls": 224, "int8_values": 469762048, "different_codes": 0, "fp32_scales": 229376, "different_scales": 0},
+    "final_norm": {"calls": 4, "fp32_values": 8388608, "different": 3744419, "max_relative_l2": 8.820149e-8},
+    "down": {"calls": 84, "bf16_values": 86016, "different": 23, "max_relative_l2": 2.537335e-5},
+    "up": {"calls": 84, "bf16_values": 2064384, "different": 34, "max_relative_l2": 1.5523884e-4},
+    "tlin1": {"calls": 1, "fp32_values": 8192, "different": 7373, "max_relative_l2": 3.494576e-7},
+    "tlin2": {"calls": 1, "fp32_values": 24576, "different": 21432, "different_bf16_copy_vs_cpu": 17, "max_relative_l2": 2.162536e-7},
+    "adown": {"calls": 1, "fp32_values": 1024, "different": 934, "max_relative_l2": 4.434646e-7},
+    "aup": {"calls": 1, "fp32_values": 16384, "different": 9315, "max_relative_l2": 4.469008e-7}
+  }
+}

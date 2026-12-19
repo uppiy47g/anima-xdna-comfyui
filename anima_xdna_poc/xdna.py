@@ -737,6 +737,7 @@ class _ResidentKernelRunner:
         scratch_indices: set[int],
         output_index: int,
         slot: int = 0,
+        bound_input=None,
     ) -> dict[str, Any]:
         """Stage inputs and launch without waiting; finish() reads the slot's output.
 
@@ -746,15 +747,20 @@ class _ResidentKernelRunner:
         """
         import numpy as np
 
-        sizes = [array.size * array.itemsize for array in arrays]
+        if bound_input is not None:
+            if arrays[0] is not None or bound_input.size() != arrays[2].shape[0] * arrays[1].shape[0]:
+                raise ExecutionFailure("Bound INT8 activation does not match the kernel input")
+            sizes = [bound_input.size(), arrays[1].nbytes, arrays[2].nbytes]
+        else:
+            sizes = [array.size * array.itemsize for array in arrays]
         first_weight = key not in self.weight_bos
         allocation_started = time.perf_counter()
         allocation_count = 0
         if self.dynamic_bos is None:
-            input_bo = self.xrt.ext.bo(self.device, sizes[0])
+            input_bo = None if bound_input is not None else self.xrt.ext.bo(self.device, sizes[0])
             output_bo = self.xrt.ext.bo(self.device, sizes[2])
             self.dynamic_bos = ([sizes[0], sizes[2]], input_bo, output_bo)
-            allocation_count += 2
+            allocation_count += 1 + int(input_bo is not None)
         else:
             dynamic_sizes, input_bo, output_bo = self.dynamic_bos
             if dynamic_sizes != [sizes[0], sizes[2]]:
@@ -762,6 +768,10 @@ class _ResidentKernelRunner:
                     f"resident dynamic buffers changed sizes from "
                     f"{dynamic_sizes} to {[sizes[0], sizes[2]]}"
                 )
+            if input_bo is None and bound_input is None:
+                input_bo = self.xrt.ext.bo(self.device, sizes[0])
+                self.dynamic_bos = (dynamic_sizes, input_bo, output_bo)
+                allocation_count += 1
         if slot:
             slots = self.__dict__.setdefault("_output_slots", {})
             if slot not in slots:
@@ -777,7 +787,7 @@ class _ResidentKernelRunner:
                 f"{self.weight_bos[key][0]} to {sizes[1]}"
             )
         weight_bo = self.weight_bos[key][1]
-        bos = [input_bo, weight_bo, output_bo]
+        bos = [input_bo if bound_input is None else bound_input, weight_bo, output_bo]
         allocation_ms = (time.perf_counter() - allocation_started) * 1000
 
         h2d_bytes = 0
@@ -786,7 +796,7 @@ class _ResidentKernelRunner:
         weight_population_ms = 0.0
         weight_population_bytes = 0
         for index, array in enumerate(arrays):
-            if index in scratch_indices:
+            if index in scratch_indices or (index == 0 and bound_input is not None):
                 continue
             if index in static_indices and not first_weight:
                 continue
@@ -830,27 +840,34 @@ class _ResidentKernelRunner:
             },
         }
 
+    def finish_device(self, pending: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+        """Borrow the completed output BO without synchronizing it to the host."""
+        pending["run"].wait2()
+        return pending["output_bo"], {
+            **pending["profile"],
+            "d2h_bytes": 0,
+            "kernel_sync_ms": (time.perf_counter() - pending["launched"]) * 1000,
+            "d2h_sync_ms": 0.0,
+        }
+
     def finish(self, pending: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
         import numpy as np
 
-        pending["run"].wait2()
-        kernel_sync_ms = (time.perf_counter() - pending["launched"]) * 1000
-
+        output_bo, profile = self.finish_device(pending)
         started = time.perf_counter()
-        pending["output_bo"].sync(
+        output_bo.sync(
             self.xrt.xclBOSyncDirection.XCL_BO_SYNC_BO_FROM_DEVICE
         )
         d2h_sync_ms = (time.perf_counter() - started) * 1000
         template = pending["template"]
         output = np.frombuffer(
-            pending["output_bo"].map(),
+            output_bo.map(),
             dtype=template.dtype,
             count=template.size,
         ).reshape(template.shape)
         return output, {
-            **pending["profile"],
+            **profile,
             "d2h_bytes": pending["output_bytes"],
-            "kernel_sync_ms": kernel_sync_ms,
             "d2h_sync_ms": d2h_sync_ms,
         }
 

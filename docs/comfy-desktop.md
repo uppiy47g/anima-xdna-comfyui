@@ -159,10 +159,20 @@ arguments. No model or cache copy is necessary.
 Launch **Anima XDNA (CPU + NPU)** from Desktop. Existing workflows in this
 ComfyUI installation remain available. Use **Load Anima XDNA (Cache-backed)**
 with the existing Anima Turbo V1.1, Qwen text encoder and Qwen Image VAE;
-connect its MODEL directly to KSampler. Ordinary supported LoRA nodes still
-go after the loader, with the existing runtime restrictions.
+connect its MODEL directly to KSampler. Leave **execution_mode** on
+**Hybrid** for existing resolutions and supported LoRAs.
 
-For a smoke check, use batch 1, four steps, CFG 1, Euler/simple and
+For **NPU Fast** or **NPU Reference**, use the INT8/AIR settings above
+and [install the additional kernels](../comfyui_xdna_nodes/README.md#npu-preset-installation)
+once per ComfyUI installation. A registered existing instance shares
+the node and kernels with its launcher. Restart that instance and refresh
+the workflow after installation. Do not add the experimental chain or
+denoising environment variables to Desktop. Set width and height to 512,
+length and batch size to 1, Euler/simple, CFG 1, no mask or LoRA.
+Choose the step count in KSampler. Four is the measured example, not a
+requirement. Fast uses approximate arithmetic; Reference is much slower.
+
+For a Hybrid smoke check, use batch 1, four steps, CFG 1, Euler/simple and
 512x512, 512x768, 768x512, 512x1024, 1024x512, 768x768, 768x1024,
 1024x768 or 1024x1024 (width x height). For rectangular sizes, update
 the custom-node source and add the separately built `self1536` (512x768/768x512),

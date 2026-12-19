@@ -32,6 +32,7 @@ WRAPPER_KEY = "anima_xdna2_resident"
 ATTACHMENT_KEY = "anima_xdna2_runtime"
 SOURCE_PROVENANCE_KEY = "anima_xdna2_source_provenance"
 AUTO_CHECKPOINT = "Auto (from MODEL)"
+EXECUTION_MODES = ("Hybrid", "NPU Fast", "NPU Reference")
 SUPPORTED_SHAPE = (1, 16, 1, 64, 64)
 # Output sizes are width x height; latent dimensions are height, width.
 # Larger grids use 1024-token NPU dispatches with a zero-padded tail.
@@ -46,6 +47,7 @@ SUPPORTED_SHAPES = (
 @dataclass
 class RuntimeDiagnostics:
     state: str = "created"
+    execution_mode: Optional[str] = None
     calls: int = 0
     chain_runs: int = 0
     resident_reuses: int = 0
@@ -82,6 +84,7 @@ class RuntimeDiagnostics:
     last_avoided_h2d_bytes: int = 0
     last_avoided_d2h_bytes: int = 0
     last_error: Optional[str] = None
+    last_denoise: Optional[dict[str, Any]] = None
     cache: Optional[dict[str, Any]] = None
     source_schema: Optional[str] = None
     source_fingerprint: Optional[str] = None
@@ -110,6 +113,7 @@ class SharedRuntime:
     """One single-tenant XRT runtime shared by ModelPatcher clones."""
 
     _npu_lock = threading.RLock()
+    _open_runtimes = weakref.WeakSet()
 
     def __init__(
         self,
@@ -134,6 +138,7 @@ class SharedRuntime:
         self.base_model_fingerprint = base_model_fingerprint
         self.base_model_schema = base_model_schema
         self._runtime: Optional[AnimaXDNAChainRuntime] = None
+        self.denoise_runner = None
         self._refs = 1
         self._lock = threading.RLock()
         self.diagnostics = RuntimeDiagnostics()
@@ -344,11 +349,17 @@ class SharedRuntime:
                 self.close()
 
     def open(self) -> AnimaXDNAChainRuntime:
-        with self._lock:
+        with self._npu_lock, self._lock:
             if self._runtime is None:
                 raise RuntimeError("Anima XDNA runtime was not identity-bound")
             if not self._runtime.is_open:
+                # ComfyUI can retain other MODEL outputs across mode changes.
+                # Release their XRT contexts, not their verified model caches.
+                for other in list(self._open_runtimes):
+                    if other is not self and (self.denoise_runner is not None or other.denoise_runner is not None):
+                        other.suspend()
                 self._runtime.__enter__()
+                self._open_runtimes.add(self)
                 self.diagnostics.state = "open"
             return self._runtime
 
@@ -379,8 +390,11 @@ class SharedRuntime:
                     "last_d2h_host_visible_bytes": (
                         self.diagnostics.last_d2h_bytes
                     ),
-                    "supported_shapes": [list(shape) for shape in SUPPORTED_SHAPES],
+                    "supported_shapes": ([list(SUPPORTED_SHAPE)] if self.denoise_runner is not None
+                                         else [list(shape) for shape in SUPPORTED_SHAPES]),
                     "replacement_boundary": (
+                        "NPU Euler denoising from VAE latent to VAE latent"
+                        if self.denoise_runner is not None else
                         "after ComfyUI patch/time/Qwen/RoPE preprocessing; "
                         "before final_layer/unpatchify"
                     ),
@@ -464,6 +478,8 @@ class SharedRuntime:
         padding_mask=None,
         **kwargs,
     ) -> torch.Tensor:
+        if self.denoise_runner is not None:
+            raise UnsupportedTensor("NPU denoising requires the outer sampler wrapper; no hybrid forward fallback")
         self._validate_model(model, x, context, kwargs)
         self._interrupt()
         total_started = time.perf_counter()
@@ -621,6 +637,34 @@ class SharedRuntime:
             )
             self.diagnostics.last_error = None
         return output
+
+    def denoise(self, model, plan):
+        """Run a whole validated sampler loop using the loader preset or startup experiment."""
+        from dataclasses import replace
+
+        self._validate_model(model, plan.noise, plan.context, {})
+        self._interrupt()
+        started = time.perf_counter()
+        with self._npu_lock:
+            runtime = self.open()
+            rope = rotary_embedding(runtime.config, 1024, grid_shape=(32, 32))
+            result = runtime.run_denoise(replace(plan, rope=rope), runner=self.denoise_runner)
+        with self._lock:
+            metrics = [metric for profile in result.blocks for metric in profile.result.metrics]
+            metrics.extend(result.stages)
+            self.diagnostics.calls += len(result.step_ms)
+            self.diagnostics.last_denoise = {
+                "steps": len(result.step_ms),
+                "sinusoid": "host" if plan.sinusoids is not None else "npu",
+                "time_cache_hit": result.time_cache_hit,
+                "total_ms": (time.perf_counter() - started) * 1000,
+                "step_ms": list(result.step_ms),
+                "dispatches": sum(metric.dispatches for metric in metrics),
+                "h2d_bytes": sum(metric.h2d_bytes for metric in metrics),
+                "d2h_bytes": sum(metric.d2h_bytes for metric in metrics),
+            }
+            self.diagnostics.last_error = None
+        return result.samples
 
 
 class RuntimeAttachment:
@@ -1401,6 +1445,14 @@ class LoadAttachAnimaXDNAModel:
             WRAPPER_KEY,
             AnimaXDNADiffusionWrapper(runtime),
         )
+        from . import npu_sampler
+
+        if npu_sampler.enabled():
+            patched.add_wrapper_with_key(
+                comfy.patcher_extension.WrappersMP.OUTER_SAMPLE,
+                npu_sampler.SAMPLER_KEY,
+                npu_sampler.AnimaXDNASamplerWrapper(runtime),
+            )
         return patched, json.dumps(runtime.snapshot(), indent=2)
 
 
@@ -1415,6 +1467,11 @@ class LoadAnimaXDNACache:
             "optional": {
                 "cache_dir": ("STRING", {"default": ""}),
                 "qkv_chaining": ("BOOLEAN", {"default": True}),
+                "execution_mode": (list(EXECUTION_MODES), {
+                    "default": "Hybrid",
+                    "tooltip": "Hybrid: CPU + NPU. NPU modes: Turbo V1.1, 512x512, Euler, CFG 1, no LoRA. "
+                               "NPU Fast: variable steps, approximate. NPU Reference: slower reference arithmetic.",
+                }),
             },
         }
 
@@ -1424,10 +1481,11 @@ class LoadAnimaXDNACache:
     CATEGORY = "Anima XDNA 2"
 
     @classmethod
-    def IS_CHANGED(cls, unet_name, rebuild_cache, cache_dir="", qkv_chaining=True):
+    def IS_CHANGED(cls, unet_name, rebuild_cache, cache_dir="", qkv_chaining=True, execution_mode=None):
         return json.dumps(
             {
                 "source": LoadAnimaBF16.IS_CHANGED(unet_name),
+                "execution_mode": execution_mode,
                 "options": LoadAttachAnimaXDNAModel.IS_CHANGED(
                     AUTO_CHECKPOINT, rebuild_cache, cache_dir, qkv_chaining
                 ),
@@ -1435,11 +1493,11 @@ class LoadAnimaXDNACache:
             sort_keys=True,
         )
 
-    def load(self, unet_name, rebuild_cache=False, cache_dir="", qkv_chaining=True):
+    def load(self, unet_name, rebuild_cache=False, cache_dir="", qkv_chaining=True, execution_mode=None):
         from .cache_loader import load_cache_backed_model
 
         model = load_cache_backed_model(
-            unet_name, rebuild_cache, cache_dir, qkv_chaining
+            unet_name, rebuild_cache, cache_dir, qkv_chaining, execution_mode=execution_mode
         )
         return model, json.dumps(
             model.get_attachment(ATTACHMENT_KEY).runtime.snapshot(), indent=2

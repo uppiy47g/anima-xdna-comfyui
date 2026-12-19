@@ -15,8 +15,10 @@ The project has two distinct execution paths:
   It changes generated outputs and is not a quality-equivalent replacement
   for the standard path.
 
-This is a **CPU/NPU hybrid**, not an all-NPU pipeline. Runtime failures are
-explicit; the node does not silently fall back to CPU execution.
+The default is a **CPU/NPU hybrid**. The cache-backed loader can also run
+[the entire denoising loop on the NPU](#loader-execution-modes) with the
+INT8/AIR profile. Text encoding, the text adapter and VAE stay on CPU.
+Runtime failures are explicit; there is no silent CPU fallback.
 
 ## Important: quality and numerical limits
 
@@ -132,8 +134,8 @@ separate experimental opt-in.
 **Load/Attach Anima XDNA Model**. It loads only the host layers and executes
 the 28 blocks from the verified packed-weight cache, avoiding the duplicate
 ComfyUI block Parameters. Connect its MODEL directly to the sampler in
-ComfyUI `--cpu`. The original checkpoint is still required. This is not
-INT8 conversion; BF16 weights and the existing CPU compute policy are retained.
+ComfyUI `--cpu`. The original checkpoint is still required. The loader
+alone does not enable the experimental INT8 profile.
 
 Standard **Load LoRA** / **Load LoRA Model Only** nodes can be placed after
 this loader, with the same supported LoRA types as the original workflow.
@@ -150,6 +152,28 @@ and pixel-identical images. This is not a 1024×1024 measurement; see the
 With one 512×512 LoRA, peak working set was 11.92 GiB versus 16.52 GiB for
 the original LoRA workflow, again with bitwise-identical latents; see the
 [LoRA experiment](docs/anima-xdna-reproducibility.md#cache-backed-loader-with-standard-lora-nodes-2026-11-17).
+
+#### Loader execution modes
+
+Use **execution_mode** on **Load Anima XDNA (Cache-backed)** in ComfyUI
+or Comfy Desktop. Keep the existing MODEL connection to KSampler.
+
+| Mode | Behavior |
+|---|---|
+| `Hybrid` (default) | Existing CPU + NPU path, including supported LoRAs and larger or rectangular images. |
+| `NPU Fast` | NPU denoising with vector kernels and four-row time projections. Choose the step count in KSampler; it need not be a multiple of four. Image details can change at the same seed. |
+| `NPU Reference` | NPU denoising with the slower reference kernels. Not an exact match for CPU math. |
+
+For either NPU mode, use the [INT8/AIR profile](#enabling-the-experimental-int8-profile),
+the [extra local kernels](comfyui_xdna_nodes/README.md#npu-preset-installation)
+and unmodified native BF16 **Anima Turbo V1.1**. Set the latent to **512x512**,
+length and batch size 1, **Euler/simple, CFG 1**, no mask or LoRA. The
+1024x1024 example needs both dimensions changed. Switch modes without
+restarting; the first sample after a switch repopulates device weights.
+The [5.28 s measurement](#512x512-four-step-npu-denoising) is a warm
+four-step sampler time, not the whole workflow. See the
+[variable-step runs](docs/anima-xdna-reproducibility.md#variable-step-npu-fast-2026-12-19)
+for other step counts.
 
 #### 1024×1024 output
 
@@ -271,10 +295,128 @@ path and is selected only through explicit configuration. It includes:
 - An opt-in BF16/channels-last/clfix path for
   `qwen_image_vae.safetensors`.
 
-The runtime validates required artifacts and settings, checks attention
+The runtime validates required artifacts and settings, checks hybrid attention
 boundaries on the first four forwards, and raises errors instead of silently
 falling back on unsupported cases. This fixed-shape experimental profile is
 not a general quantization mode.
+
+#### 512x512 resident NPU chain
+
+`ANIMA_XDNA_AIR_CHAIN_DIR` enables **all 28 transformer blocks on the NPU**
+with a local source build and the verified native Turbo V1.1 INT8 cache
+(no LoRA). Rebuild the ten AIR kernels: the chain needs the updated `down`
+GEMV. Select only one of the chain, block or MLP experiments at a time.
+
+The chain retains about 1.97 GiB of weights and parameters in XRT buffers.
+Only the last block's output is read back. The text encoder, VAE, outer
+model layers and Euler updates still use the CPU. This is a correctness
+experiment, **not a speedup**: four steps took 293.68 s warm versus 4.92 s
+hybrid, with identical latent and RGB bytes for the measured seed.
+Leave the variable unset for normal use. See
+[build instructions and results](docs/anima-xdna-reproducibility.md#512x512-resident-npu-chain-2026-12-19).
+
+#### 512x512 NPU denoising loop
+
+Set `ANIMA_XDNA_AIR_DENOISE_DIR` alongside `ANIMA_XDNA_AIR_CHAIN_DIR` to
+run **denoising from VAE latent to VAE latent on the NPU**. This includes
+both Wan21 conversions, noise mixing, timestep embedding, input and output
+projections, all 28 blocks and every Euler update. The CPU handles Qwen,
+the text adapter, sampler setup, XRT control and VAE decode. This path
+requires 15 more locally built AIR kernels, `euler`, CFG 1 and one unmasked
+512x512 latent. Unsupported settings fail rather than falling back.
+
+Four steps took **324.33 s warm**. Without a progress callback the only
+readback was the final 256 KiB latent. With or without progress, the latent
+and RGB matched a hybrid control using binary64 timestep sin/cos rounded to
+FP32, **not** the stock CPU math library. The optional
+`ANIMA_XDNA_AIR_DENOISE_SINUSOID=host` verification mode reproduced the
+stock hybrid bytes for the measured inputs but is not NPU-only. See
+[build instructions and results](docs/anima-xdna-reproducibility.md#512x512-npu-denoising-loop-2026-12-19).
+
+#### 512x512 fast block normalization
+
+With the resident chain, optionally build `--stages norm_fast` and set
+`ANIMA_XDNA_AIR_FAST_NORM_DIR` to the resulting `norm_fast` directory
+before startup. This replaces only the block LayerNorm, modulation and
+INT8 quantization kernel. Unset it and restart for the original arithmetic.
+
+In a matched four-step NPU denoising run without progress callbacks, these
+336 launches fell from **143.05 s to 0.35 s** and the warm sampler from
+**323.81 s to 184.46 s**. The isolated median was still slower than the
+10-thread CPU path (1.079 vs 0.426 ms). This is **not bit-exact**: the
+same seed produced visibly different details. See the
+[build and comparison](docs/anima-xdna-reproducibility.md#512x512-vector-block-normalization-2026-12-19).
+
+#### 512x512 fast QKV preparation
+
+With the resident chain, build `--stages heads_fast heads512_fast` and set
+`ANIMA_XDNA_AIR_FAST_QKV_DIR` to the **parent** of those two directories.
+This independently replaces Q/K/V dequantization and head layout, Q/K
+RMSNorm and self-attention RoPE. Unset it and restart for reference QKV.
+
+With fast block normalization already enabled, the 672 preparation calls
+fell from **69.88 s to 0.90 s**. The four-step warm NPU sampler without
+progress callbacks fell from **184.46 s to 115.19 s** (37.5% shorter).
+This is **not bit-exact**: details changed at the same seed. See the
+[build and comparison](docs/anima-xdna-reproducibility.md#512x512-vector-qkv-preparation-2026-12-19).
+
+#### 512x512 fast projections, residuals and GELU
+
+With the NPU denoising loop enabled, set `ANIMA_XDNA_AIR_FAST_DENOISE_DIR`
+to the **parent** of the six locally built kernels below. This switches
+both halves of each input and output projection, gated residuals and
+GELU with INT8 requantization together. It does not enable fast block
+normalization or QKV automatically. Unset it and restart to revert just
+these six kernels.
+
+With fast normalization and QKV kept on, the four-step warm sampler
+fell from **115.19 s to 33.02 s** (71.3% shorter, no progress callbacks).
+The CPU text encoder and VAE are outside this timing. This mode is
+**not bit-exact**: the same seed changed the pose and clothing details.
+See [build commands and comparison](docs/anima-xdna-reproducibility.md#512x512-vector-projections-residuals-and-gelu-2026-12-19).
+
+#### 512x512 four-step NPU denoising
+
+Set `ANIMA_XDNA_AIR_FAST_STEPS_DIR` to the **parent** of the eight
+[locally built kernels](docs/anima-xdna-reproducibility.md#512x512-four-step-npu-denoising-2026-12-19).
+This requires the full NPU loop. It batches time and AdaLN projections
+in groups of four, and vectorizes AV quantization and final LayerNorm.
+Only the projections are padded; five steps still run five Euler updates.
+Schedules of up to 32 steps can reuse cached NPU modulations after a seed
+or prompt change. Changing the weights or schedule invalidates the cache.
+Longer schedules reuse one group of buffers and recompute the modulations.
+Unset the variable and restart to restore the previous path.
+
+With all three earlier fast options enabled, the Turbo V1.1 sampler took
+**7.74 s** on first use, **5.53 s** with weights resident but the time
+cache empty, and **5.28 s** with a cache hit (median of three, down from
+33.02 s). These times exclude model preparation, text encoding and CPU
+VAE decode. Cache hits matched recomputation byte for byte, but the new
+arithmetic changed image details compared with the previous fast mode.
+
+#### 512x512 NPU block experiment
+
+Set `ANIMA_XDNA_AIR_BLOCK_DIR` before startup to run **all model operations
+in transformer block 0** on the NPU, including AdaLN. Only the final BF16
+hidden state is read back. This requires a local source build, the optimized
+INT8/AIR profile and the verified native Turbo V1.1 INT8 cache, without LoRA.
+Blocks 1–27 remain hybrid. The text encoder, VAE, outer model layers and
+Euler updates still run on the CPU.
+
+In a fixed-seed four-step run, the warm sampler took 15.44 s versus 4.92 s
+for the hybrid control, with identical latent and RGB bytes. Leave this
+variable unset for normal use. It cannot be combined with the MLP experiment
+below. See [build instructions and results](docs/anima-xdna-reproducibility.md#512x512-complete-npu-block-2026-12-19).
+
+#### 512x512 AIR MLP and residual experiment
+
+With a source build, `ANIMA_XDNA_AIR_MLP_DIR` opts into two additional
+Peano/MLIR-AIR kernels: the INT8 MLP middle and the three gated residuals
+per block. This is **not NPU-only denoising or a speedup**. In a four-step
+Turbo V1.1 run, the warm sampler took 69.75 s versus 5.00 s with the
+ordinary INT8/AIR profile, with matching latent and decoded RGB bytes.
+Leave the variable unset for normal use. See the
+[build instructions and measurements](docs/anima-xdna-reproducibility.md#512x512-air-mlp-and-gated-residuals-2026-12-19).
 
 #### INT8 at 1024x1024
 
