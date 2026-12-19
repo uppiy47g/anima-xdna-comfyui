@@ -1,0 +1,78 @@
+{
+  "date": "2026-12-19",
+  "status": "experimental_approximate_resident_qkv_preparation",
+  "configuration": {
+    "same_as": "air-fast-norm-512.json#configuration",
+    "baseline": "air-fast-norm-512.json#warm.fast",
+    "opt_in": "ANIMA_XDNA_AIR_FAST_QKV_DIR",
+    "replacements": {"heads": "heads_fast", "heads512": "heads512_fast"},
+    "columns": 8,
+    "cores_per_column": 4,
+    "rows_per_core_tile": 2,
+    "lanes": 32
+  },
+  "sha256": {
+    "heads_fast": "6fda41bbf94937b7d861eb1cd6e9028855bf9ea0336c6d845c08adcf3e13b3b5",
+    "heads512_fast": "a9ee0c1a257498ac35121ac9f368e0a7fa49541c2ae5af19d9c9868e5ff45038",
+    "heads_object_both_sizes": "01cf5d5210bc99dffe670ab6b0dfa4cc44067d0f64017a95dcff798326db3fd2",
+    "norm_fast": "9e4ab9be6947680494b75f625702a22bb652aa320771d777cc02483b2850e8c3",
+    "cpu_fused_attention_dll": "483384346264186177c97254b4d7106c48460dd9f8c7661aacca3da0529c293f",
+    "block_0_capture": "d4959f209e99728b26b8306f055d83fbbff2edd7de80ebb7e5748c6a81b94d35",
+    "stage_harness": "afbac34d478517044a58aaa327738c5b21dfa0db3a5bab401471f6cca95a2995",
+    "denoise_harness": "7293b34924e0e5dda0df613cdc19037b997fe9dd084e140a24ee09d0c10c3611"
+  },
+  "isolated_block_0": {
+    "inputs_per_attention": 4,
+    "repetitions_per_input": 28,
+    "warmups_per_burst": 4,
+    "cpu": "AVX-512 FusedAttention.prepare, 10 threads, preallocated outputs",
+    "npu": "three resident BO dispatches through wait2",
+    "triple_ms": {
+      "attn1": {"cpu": {"median": 1.37295, "p95": 1.583365}, "npu": {"median": 5.09175, "p95": 5.28853}},
+      "attn2": {"cpu": {"median": 0.82395, "p95": 0.961225}, "npu": {"median": 4.1809, "p95": 4.394}}
+    },
+    "bf16_values_once_per_input": 41943040,
+    "numeric_differences": 216,
+    "max_relative_l2": 0.000031503583,
+    "stress": {
+      "cases": 6,
+      "max_relative_l2": 0.000032460819,
+      "unit_scale_v_exact_including_int32_extrema": true
+    }
+  },
+  "diagnostic_on_fast_trajectory": {
+    "reference": "fused_attention.prepare_reference on the same inputs",
+    "calls": 672,
+    "calls_with_numeric_differences": 360,
+    "bf16_values": 1174405120,
+    "numeric_differences": 6616,
+    "additional_zero_sign_differences": 6158756,
+    "nonfinite_values": 0,
+    "max_abs_error": 0.03125,
+    "max_relative_l2": 0.000100958205,
+    "latent_and_rgb_match_fast_warm": true
+  },
+  "warm": {
+    "each": {"qkv_prepare_calls": 672, "dispatches": 3305, "h2d_bytes": 2626112, "d2h_bytes": 262144},
+    "prepare_ms": {
+      "attn1.q_prepare": {"baseline": 20822.9411, "fast": 181.0399},
+      "attn1.k_prepare": {"baseline": 20836.3993, "fast": 168.6519},
+      "attn1.v_prepare": {"baseline": 5620.5933, "fast": 149.4408},
+      "attn2.q_prepare": {"baseline": 14666.7976, "fast": 169.3314},
+      "attn2.k_prepare": {"baseline": 5530.0266, "fast": 119.7996},
+      "attn2.v_prepare": {"baseline": 2403.9745, "fast": 107.8613}
+    },
+    "baseline": {"sampler_s": 184.458173, "qkv_prepare_ms": 69880.7324},
+    "fast": {
+      "sampler_s": 115.194514,
+      "cpu_vae_s": 1.284153,
+      "qkv_prepare_ms": 896.1249,
+      "block_norm_ms": 343.3905,
+      "latent_sha256": "6d71d5a889498d778cc7fbea6bf316f0f92b7006c3881c9d987d46c14bb7cacb",
+      "rgb_uint8_sha256": "731554801164f5fb7ec58be6f7e9c8d2f9d16ffc884fc619ad074ea5f950564f"
+    },
+    "latent_relative_l2": 0.330652505,
+    "rgb_uint8_mae": 18.484293,
+    "rgb_uint8_psnr_db": 17.289734
+  }
+}

@@ -1,3 +1,4 @@
+import dataclasses
 import gc
 import importlib
 import json
@@ -15,6 +16,7 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 
 from anima_xdna_poc.checkpoint_schema import NATIVE_NAMES, canonical_keys
+from anima_xdna_poc.errors import UnsupportedTensor
 from comfyui_xdna_nodes.model_wrapper import (
     ATTACHMENT_KEY,
     AUTO_CHECKPOINT,
@@ -151,6 +153,7 @@ class ComfyUIXDNAWrapperTests(unittest.TestCase):
 
         class WrappersMP:
             DIFFUSION_MODEL = "diffusion_model"
+            OUTER_SAMPLE = "outer_sample"
 
         patcher_extension.WrappersMP = WrappersMP
         comfy = types.ModuleType("comfy")
@@ -628,6 +631,7 @@ class ComfyUIXDNAWrapperTests(unittest.TestCase):
                 {"rebuild_cache": True},
                 {"rebuild_cache": False, "cache_dir": "different-cache"},
                 {"rebuild_cache": False, "qkv_chaining": False},
+                {"rebuild_cache": False, "execution_mode": "NPU Fast"},
             ):
                 self.assertNotEqual(
                     initial, LoadAnimaXDNACache.IS_CHANGED("fixture.safetensors", **options)
@@ -636,6 +640,62 @@ class ComfyUIXDNAWrapperTests(unittest.TestCase):
             self.assertNotEqual(
                 initial, LoadAnimaXDNACache.IS_CHANGED("fixture.safetensors", False)
             )
+
+    def test_cache_loader_modes_are_bound_to_the_model_not_the_process(self):
+        def prepare(runtime, model, **kwargs):
+            runtime.diagnostics.model_variant = "Turbo V1.1"
+            runtime.diagnostics.source_dtypes = ["BF16"]
+
+        with (
+            self.cache_loader_module() as loader,
+            mock.patch.object(loader, "_load_host_model", side_effect=lambda path: FakeBaseModel()),
+            mock.patch.object(loader, "_file_identity_token", return_value="identity"),
+            mock.patch.object(SharedRuntime, "prepare", prepare),
+            mock.patch("anima_xdna_poc.int8_runtime.loader_denoise_runner", side_effect=lambda fast: mock.Mock()) as bind,
+        ):
+            loader.folder_paths.get_filename_list = lambda category: ["fixture.safetensors"]
+            loader.folder_paths.get_full_path_or_raise = lambda category, name: name
+            choices, options = LoadAnimaXDNACache.INPUT_TYPES()["optional"]["execution_mode"]
+            self.assertEqual(choices, ["Hybrid", "NPU Fast", "NPU Reference"])
+            self.assertEqual(options["default"], "Hybrid")
+            models = [LoadAnimaXDNACache().load("fixture.safetensors", execution_mode=mode)
+                      for mode in (None, "NPU Fast", "Hybrid", "NPU Reference")]
+            self.assertEqual(bind.call_args_list, [mock.call(fast=True), mock.call(fast=False)])
+            for (model, status), mode in zip(models, ("Hybrid", "NPU Fast", "Hybrid", "NPU Reference")):
+                self.assertEqual(json.loads(status)["execution_mode"], mode)
+                self.assertEqual("outer_sample" in model.wrappers, mode != "Hybrid")
+                runtime = model.get_attachment(ATTACHMENT_KEY).runtime
+                self.assertEqual(runtime.denoise_runner is None, mode == "Hybrid")
+            self.assertFalse(loader.npu_sampler.enabled())
+            fast = models[1][0].clone()
+            fast.patches["diffusion_model.blocks.0.weight"] = [object()]
+            with self.assertRaisesRegex(UnsupportedTensor, "LoRA"):
+                fast.pre_run()
+            with self.assertRaisesRegex(ValueError, "execution_mode"):
+                loader.load_cache_backed_model("fixture.safetensors", execution_mode="other")
+
+    def test_switching_cached_models_releases_incompatible_xrt_sessions(self):
+        def prepared(npu):
+            runtime = SharedRuntime(Path("fixture.safetensors"))
+            session = mock.MagicMock(is_open=False)
+            session.__enter__.side_effect = lambda: setattr(session, "is_open", True)
+            session.close_session.side_effect = lambda: setattr(session, "is_open", False)
+            runtime._runtime = session
+            if npu:
+                runtime.denoise_runner = mock.Mock()
+            return runtime
+
+        hybrid, fast, reference = prepared(False), prepared(True), prepared(True)
+        hybrid_session = hybrid.open()
+        fast_session = fast.open()
+        hybrid_session.close_session.assert_called_once()
+        self.assertIs(fast.open(), fast_session)
+        fast_session.close_session.assert_not_called()
+        reference_session = reference.open()
+        fast_session.close_session.assert_called_once()
+        self.assertIs(hybrid.open(), hybrid_session)
+        reference_session.close_session.assert_called_once()
+        hybrid_session.close.assert_not_called()
 
     def test_attach_clones_model_and_registers_diffusion_wrapper(self):
         with TemporaryDirectory() as temporary:
@@ -1347,6 +1407,181 @@ class ComfyUIXDNAWrapperTests(unittest.TestCase):
         patcher.model.diffusion_model = object()
         with self.assertRaisesRegex(RuntimeError, "Anima MODEL"):
             _validate_patcher(patcher)
+
+
+class NPUSamplerTests(unittest.TestCase):
+    @staticmethod
+    def _comfy():
+        def method(self):
+            pass
+
+        CONST = type("CONST", (), dict.fromkeys(
+            ("calculate_input", "calculate_denoised", "noise_scaling", "inverse_noise_scaling"), method))
+        Flow = type("ModelSamplingDiscreteFlow", (), {"timestep": method})
+        BaseModel = type("BaseModel", (), {
+            **dict.fromkeys(("apply_model", "_apply_model", "process_timestep"), method),
+            "process_latent_in": method, "process_latent_out": method,
+            "get_dtype_inference": lambda self: torch.float32,
+        })
+
+        class Wan21:
+            scale_factor = 1.0
+            latents_mean = torch.full((1, 16, 1, 1, 1), 0.25)
+            latents_std = torch.full((1, 16, 1, 1, 1), 1.5)
+
+        class KSAMPLER:
+            def __init__(self, function):
+                self.sampler_function, self.extra_options, self.inpaint_options = function, {}, {}
+
+        class CFGGuider:
+            predict_noise = inner_sample = method
+
+            def outer_sample(self, noise, latent_image, sampler, sigmas, denoise_mask, callback, latent_shapes=None):
+                return self.inner_sample(noise, latent_image, torch.device("cpu"), sampler, sigmas,
+                                         denoise_mask, callback, True, 42, latent_shapes=latent_shapes)
+
+        return types.SimpleNamespace(
+            sample_euler=lambda: None, BaseModel=BaseModel, CONST=CONST, Flow=Flow, KSAMPLER=KSAMPLER,
+            CFGGuider=CFGGuider, Anima=type("Anima", (BaseModel,), {}), Wan21=Wan21,
+            process_conds=mock.Mock(side_effect=lambda model, noise, conds, device, **kw: conds),
+            WrappersMP=types.SimpleNamespace(DIFFUSION_MODEL="diffusion_model", OUTER_SAMPLE="outer_sample"),
+            CallbacksMP=types.SimpleNamespace(ON_PREPARE_STATE="on_prepare_state"),
+        )
+
+    @classmethod
+    def setUpClass(cls):
+        linear = lambda i, o: torch.nn.Linear(i, o, bias=False, dtype=torch.bfloat16)  # noqa: E731
+        Timesteps = type("Timesteps", (torch.nn.Module,), {
+            "forward": lambda self, t: (t.flatten()[:, None] * torch.arange(2048.0)).reshape(1, 1, 2048)})
+        diffusion = torch.nn.Module()
+        diffusion.x_embedder = torch.nn.Module()
+        diffusion.x_embedder.proj = torch.nn.Sequential(torch.nn.Identity(), linear(68, 2048))
+        embedding = torch.nn.Module()
+        embedding.linear_1, embedding.linear_2 = linear(2048, 2048), linear(2048, 6144)
+        diffusion.t_embedder = torch.nn.Sequential(Timesteps(), embedding)
+        diffusion.t_embedder[0].num_channels = 2048
+        diffusion.t_embedding_norm = torch.nn.RMSNorm(2048, eps=1e-6, dtype=torch.bfloat16)
+        diffusion.final_layer = torch.nn.Module()
+        diffusion.final_layer.layer_norm = torch.nn.LayerNorm(2048, elementwise_affine=False, eps=1e-6)
+        diffusion.final_layer.adaln_modulation = torch.nn.Sequential(
+            torch.nn.SiLU(), linear(2048, 256), linear(256, 4096))
+        diffusion.final_layer.linear = linear(2048, 64)
+        diffusion.patch_spatial, diffusion.patch_temporal, diffusion.concat_padding_mask = 2, 1, True
+        diffusion.extra_per_block_abs_pos_emb, diffusion.use_adaln_lora = False, True
+        diffusion.pos_emb_cls = "rope3d"
+        cls.diffusion = diffusion
+
+    def _call(self, comfy):
+        from comfyui_xdna_nodes.npu_sampler import SAMPLER_KEY
+
+        model = comfy.Anima()
+        model.latent_format = comfy.Wan21()
+        model.model_sampling = type("ModelSampling", (comfy.Flow, comfy.CONST), {"multiplier": 1.0})()
+        model.diffusion_model = self.diffusion
+        context = type("CONDRegular", (), {})()
+        context.cond = torch.ones(1, 512, 1024)
+        guider = comfy.CFGGuider()
+        guider.cfg, guider.inner_model = 1.0, model
+        guider.conds = {"positive": [{"model_conds": {"c_crossattn": context}, "uuid": 1}], "negative": [{}]}
+        wrappers = {"diffusion_model": {WRAPPER_KEY: [object()]}, "outer_sample": {SAMPLER_KEY: [object()]}}
+        guider.model_options = {"transformer_options": {"wrappers": wrappers}}
+        latent = (1, 16, 1, 64, 64)
+        return dict(
+            sampler=comfy.KSAMPLER(comfy.sample_euler), guider=guider, sigmas=torch.tensor([1.0, 0.5, 0.0]),
+            device=torch.device("cpu"), callback=None,
+            noise=torch.zeros(latent), latent_image=torch.zeros(latent), denoise_mask=None,
+        )
+
+    @staticmethod
+    def _run_wrapper(comfy, runtime, call):
+        from comfyui_xdna_nodes.npu_sampler import AnimaXDNASamplerWrapper
+
+        guider = call["guider"]
+        executor = mock.Mock(class_obj=guider, side_effect=guider.outer_sample)
+        args = {key: value for key, value in call.items() if key not in ("device", "guider")}
+        with mock.patch("comfyui_xdna_nodes.npu_sampler._comfy", return_value=comfy):
+            return AnimaXDNASamplerWrapper(runtime)(executor, **args, latent_shapes=[call["noise"].shape])
+
+    def test_outer_wrapper_preserves_raw_vae_boundaries_and_restores_guider(self):
+        comfy = self._comfy()
+        runtime = mock.Mock()
+        call = self._call(comfy)
+        guider = call["guider"]
+        original = guider.inner_sample
+        call["latent_image"].flatten()[-1] = 0.5
+        call["sigmas"][0] = 0.75
+        runtime.denoise.return_value = torch.full_like(call["latent_image"], 2.0)
+        result = self._run_wrapper(comfy, runtime, call)
+        self.assertIs(result, runtime.denoise.return_value)
+        plan = runtime.denoise.call_args.args[1]
+        self.assertIs(plan.latent, call["latent_image"])
+        self.assertIs(plan.latent_mean, guider.inner_model.latent_format.latents_mean)
+        self.assertIs(plan.latent_std, guider.inner_model.latent_format.latents_std)
+        self.assertEqual(guider.inner_model.latent_shapes, [call["noise"].shape])
+        self.assertIsNone(comfy.process_conds.call_args.kwargs["latent_image"])
+        self.assertEqual(guider.inner_sample, original)
+        runtime.denoise.side_effect = InterruptedError("cancel")
+        with self.assertRaises(InterruptedError):
+            self._run_wrapper(comfy, runtime, call)
+        self.assertNotIn("inner_sample", vars(guider))
+        self.assertEqual(guider.inner_sample, original)
+
+    def test_builds_a_valid_plan_with_optional_host_sinusoids(self):
+        from anima_xdna_poc import chain
+        from anima_xdna_poc.air_denoise import validate_plan
+        from comfyui_xdna_nodes.npu_sampler import build_plan
+
+        comfy = self._comfy()
+        plan = build_plan(**self._call(comfy), comfy=comfy)
+        self.assertIsNone(plan.sinusoids)
+        self.assertEqual(plan.context.dtype, torch.bfloat16)
+        self.assertEqual(plan.weights["final_layer.linear.weight"].data_ptr(),
+                         self.diffusion.final_layer.linear.weight.data_ptr())
+        validate_plan(dataclasses.replace(plan, rope=(torch.ones(1024, 128), torch.zeros(1024, 128))))
+        with mock.patch.object(chain, "denoise_sinusoid", "host"):
+            plan = build_plan(**self._call(comfy), comfy=comfy)
+        self.assertTrue(torch.equal(plan.sinusoids[:, 1], torch.tensor([1.0, 0.5])))
+
+    def test_rejects_every_unreproducible_setting_without_cpu_fallback(self):
+        from comfyui_xdna_nodes.npu_sampler import build_plan
+
+        comfy = self._comfy()
+        changes = {
+            "cfg": lambda call: setattr(call["guider"], "cfg", 1.5),
+            "sampler": lambda call: setattr(call["sampler"], "sampler_function", print),
+            "options": lambda call: setattr(call["sampler"], "extra_options", {"s_churn": 1.0}),
+            "cfg_function": lambda call: call["guider"].model_options.update(sampler_cfg_function=print),
+            "wrapper": lambda call: call["guider"].model_options["transformer_options"]["wrappers"]
+            .update(sampler_sample={"other": [print]}),
+            "format": lambda call: setattr(call["guider"].inner_model, "latent_format", object()),
+            "scale": lambda call: setattr(call["guider"].inner_model.latent_format, "scale_factor", 2.0),
+            "patched": lambda call: setattr(call["guider"].inner_model, "process_latent_in", print),
+            "mask": lambda call: call.update(denoise_mask=torch.ones(1, 1, 1, 64, 64)),
+            "control": lambda call: call["guider"].conds["positive"][0].update(control=object()),
+            "shift": lambda call: setattr(call["guider"].inner_model.model_sampling, "multiplier", 1000.0),
+            "shape": lambda call: call.update(noise=torch.zeros(1, 16, 1, 96, 64)),
+        }
+        for name, change in changes.items():
+            call = self._call(comfy)
+            change(call)
+            with self.subTest(name), self.assertRaisesRegex(UnsupportedTensor, "no CPU fallback"):
+                build_plan(**call, comfy=comfy)
+        linear = self.diffusion.final_layer.linear
+        linear.bias = torch.nn.Parameter(torch.zeros(64, dtype=torch.bfloat16))
+        try:
+            with self.assertRaisesRegex(UnsupportedTensor, "bias"):
+                build_plan(**self._call(comfy), comfy=comfy)
+        finally:
+            linear.bias = None
+        runtime = mock.Mock()
+        runtime.diagnostics.last_error = None
+        call = self._call(comfy)
+        call["guider"].cfg = 4.0
+        with self.assertRaisesRegex(RuntimeError, "NPU denoising failed.*cfg 1.0"):
+            self._run_wrapper(comfy, runtime, call)
+        self.assertNotIn("inner_sample", vars(call["guider"]))
+        runtime.denoise.assert_not_called()
+        self.assertIn("cfg 1.0", runtime.diagnostics.last_error)
 
 
 if __name__ == "__main__":

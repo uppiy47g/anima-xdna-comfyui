@@ -1,0 +1,77 @@
+{
+  "date": "2026-12-19",
+  "status": "experimental_approximate_resident_projections_residuals_gelu",
+  "configuration": {
+    "same_as": "air-fast-qkv-512.json#configuration",
+    "baseline": "air-fast-qkv-512.json#warm.fast",
+    "opt_in": "ANIMA_XDNA_AIR_FAST_DENOISE_DIR",
+    "keep_enabled": ["ANIMA_XDNA_AIR_FAST_NORM_DIR", "ANIMA_XDNA_AIR_FAST_QKV_DIR"],
+    "seed": 700755787614899,
+    "steps": 4,
+    "progress": false,
+    "sinusoid": "npu",
+    "projection_cores": 8,
+    "projection_tokens_per_launch": 512,
+    "residual_and_gelu_cores": 32,
+    "gelu_channels_per_tile": 2048
+  },
+  "sha256": {
+    "patch0_fast": "cd62d500a8856d8dfe0343806d3694880ddeab9039c5b55eca6e54db242f1f44",
+    "patch1_fast": "e08350a54b4c3173f53cd474670a8dec56de76d2e1f4c4865bd65fb2b6846bac",
+    "flinear0_fast": "04f67b6882716b873ed541e32edf1157f1c26f92ec849618b1e6249ce327f86b",
+    "flinear1_fast": "c6519e1372c55cc9b585b27016af8d12cb60fc78a2887fa6261590e10648acc4",
+    "residual_fast": "d606c1c7c2d45856416b7df39c245cefad9028c9435501b9e1bc916b592f47ce",
+    "mlp_fast": "9bd17e01dc5332e7aecdbbf03aceb27901cd7cf7fcb55fb8c7a73dd7f96eb45c",
+    "gelu_header": "fb5880c37b7cd297d844d8b786df3fb2a64471d72e28771a38ec76e2d758ad4e",
+    "projection_capture": "2e76a15660cc0c8e0b7bcebdc33242ec92adcfadb103d056b89f3977411784dc",
+    "stage_harness": "ac8d2a1fe8e1529e7e59dc7011fbfa14168888c04fd0d8c40dd2619a781e3458",
+    "denoise_harness": "5e1811e013295c795fe71412c34fc3fa4b6734f8b57d2264d43e24df22f4e1ee",
+    "diagnostic_checks": "1b93403d0f849d76a340137501444bb31e1832704e1a0f34f86c24ebc48974a6",
+    "comparison_png": "ba396a0e160be5b325f022751fb710cab662f800f10c1289262356b27fa99968"
+  },
+  "isolated_replay": {
+    "projection_inputs_each": 4,
+    "residual_and_gelu_inputs": "synthetic",
+    "warmups": 4,
+    "repetitions_first_input": 28,
+    "median_ms_resident_bos": {"patch_both": 14.2454, "flinear_both": 20.7171, "residual": 1.5538, "mlp": 6.14775},
+    "gelu_random": {"codes": 8388608, "different": 1, "max_delta": 1, "different_scales": 0},
+    "gelu_table_and_half_peak_cases": {"different_codes": 0, "different_scales": 0},
+    "rebuild": {"matching_objects": 6, "matching_core_elfs": 96, "different_outer_elfs": ["flinear1_fast", "residual_fast"], "matching_case_summaries": 12}
+  },
+  "diagnostic_on_fast_trajectory": {
+    "reference": "CPU linear, BF16 dequantization, gated residual and erf-GELU plus per-row INT8 on the same BO inputs",
+    "projection_halves_checked_together": true,
+    "groups": 456,
+    "nonfinite_values": 0,
+    "patch": {"calls": 4, "bf16_values": 8388608, "different": 1250, "max_abs": 0.001953125, "max_relative_l2": 0.00003073884},
+    "flinear": {"calls": 4, "fp32_values": 262144, "different": 222792, "max_abs": 0.0000014305115, "max_relative_l2": 0.00000018555302},
+    "residual": {"calls": 336, "bf16_values": 704643072, "different": 12, "max_abs": 1.0, "max_relative_l2": 0.00000090716804},
+    "gelu": {"calls": 112, "int8_values": 939524096, "different": 0, "fp32_scales": 114688, "different_scales": 0},
+    "latent_and_rgb_match_fast_warm": true
+  },
+  "warm": {
+    "each": {"dispatches": 3305, "h2d_bytes": 2626112, "d2h_bytes": 262144, "cpu_wan21_calls": 0},
+    "stages_ms": {
+      "denoise.patch_embed": {"count": 8, "baseline": 15248.0618, "fast": 57.5584},
+      "denoise.final_linear": {"count": 8, "baseline": 15662.5866, "fast": 85.1406},
+      "attn1.gated_residual": {"count": 112, "baseline": 8821.0057, "fast": 152.4094},
+      "attn2.gated_residual": {"count": 112, "baseline": 8834.8553, "fast": 149.9536},
+      "ff.gated_residual": {"count": 112, "baseline": 8870.1027, "fast": 156.503},
+      "ff.air_gelu": {"count": 112, "baseline": 25333.3428, "fast": 523.0259}
+    },
+    "baseline": {"sampler_s": 115.194514, "selected_ms": 82769.9549},
+    "fast": {
+      "sampler_s": 33.018522,
+      "selected_ms": 1124.5909,
+      "cpu_vae_s": 1.568888,
+      "adaln_up_ms": 10732.4388,
+      "av_layout_quantize_ms": 10144.3596,
+      "latent_sha256": "8e7f12c065caa935bdd90e5b774ad003dbc018cd28941936ed9ef0c19a9c5606",
+      "rgb_uint8_sha256": "d866d08933a7c8a7fc5d65813b7ae4971fa85df47924de1ec2aea0ca750e5b2f"
+    },
+    "latent_relative_l2": 0.296933115,
+    "rgb_uint8_mae": 15.709188,
+    "rgb_uint8_psnr_db": 18.113822
+  }
+}

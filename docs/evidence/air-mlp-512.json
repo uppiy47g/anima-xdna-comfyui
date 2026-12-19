@@ -1,0 +1,78 @@
+{
+  "date": "2026-12-19",
+  "status": "experimental_hybrid_phase1_and_gated_residuals",
+  "configuration": {
+    "platform": "Windows 11, Ryzen AI 9 365, Strix",
+    "npu_driver": "32.0.20102.4480",
+    "xrt_smi_version": "2.21.0",
+    "python": "3.13.9",
+    "torch": "2.14.1+cpu",
+    "comfyui_revision": "170594057a22673349ddf0a3d88624b7fa5865bb",
+    "model": "Anima Turbo V1.1",
+    "loader": "LoadAnimaXDNACache",
+    "profile": "int8-attn-l1k64-nq8pp",
+    "threads": 10,
+    "workflow_prompts": "examples/workflows/anima_xdna_cache_backed_1024.json",
+    "seed": 700755787614899,
+    "latent_shape": [1, 16, 1, 64, 64],
+    "sampler": "euler",
+    "scheduler": "simple",
+    "steps": 4,
+    "cfg": 1,
+    "denoise": 1,
+    "cpu_vae": "qwen_image_vae BF16 channels_last clfix"
+  },
+  "sha256": {
+    "middle_elf": "8ba231e34e4d45387ce2f5e4831b705e62306225ed47751bc8a5b65310108727",
+    "residual_elf": "58afe1994d63eb8fd2638677105afaa0f49a75d3cee0b3823102d30bf2fdb665",
+    "sampler_harness": "d922a459896dbe880369afa189e7f59e7f6b30fd0f92443b10779ce1cb5a05e7",
+    "middle_harness": "3080b722921d6e059f26ac06b374214590e651c3d1e6cb0a7f5b4f2ee0fd20a8",
+    "residual_harness": "ef62d2d34df485c7c4bb77a06985e3bf0bc6eb3a532400ea5617d24b1c850cfd",
+    "layer_norm_shadow_harness": "4dd8fa0d85fd6cc8fe11f305a2f2c460060598bbad932c13e5443940335fd9ba",
+    "latent_all_four": "4e4de4471ee4c36249a491d21676304c175f43b03ffe64d896df612cea2f8559",
+    "rgb_uint8_all_four": "e15a473efb7bc04da8532c078458a8047abaff6282e5755c885342db8a3457b6"
+  },
+  "synthetic": {
+    "torch_seed": 469,
+    "middle_cases": ["random with zero row", "wide accumulator", "halfway ties"],
+    "middle_wait_ms": [296.634, 276.202, 265.456],
+    "middle_int8_and_fp32_scale_mismatches": 0,
+    "residual_accumulator_abs_bounds": [150000, 33600000, 133000000],
+    "residual_wall_ms": [124.430, 122.906, 122.522],
+    "residual_bf16_bit_mismatches": 0,
+    "overflow_scale_rejected_at_residual": true
+  },
+  "layer_norm_shadow": {
+    "candidate": "CPU FP32 two-pass; not used to produce model outputs",
+    "calls": 336,
+    "bf16_diff": 107838,
+    "bf16_calls_changed": 336,
+    "int8_diff": 645,
+    "int8_calls_changed": 254,
+    "scales_diff": 1,
+    "scales_calls_changed": 1
+  },
+  "control": {
+    "sampler_s_first_then_repeat": [12.349028, 4.995980],
+    "cpu_decode_s_first_then_repeat": [1.424321, 1.333329],
+    "dispatches_each": 896,
+    "repeat_h2d_bytes": 4521459712,
+    "repeat_d2h_bytes": 12213813248
+  },
+  "air_mlp": {
+    "sampler_s_first_then_repeat": [79.196483, 69.754865],
+    "cpu_decode_s_first_then_repeat": [1.482962, 1.365456],
+    "dispatches_each": 1344,
+    "first_four_forward_boundary_checks": 1904,
+    "repeat_h2d_bytes": 4060872704,
+    "repeat_d2h_bytes": 7046430720,
+    "repeat_stages": {
+      "ff.air_gelu": {"dispatches": 112, "wall_ms": 31689.715, "h2d_bytes": 4128768, "d2h_bytes": 0},
+      "ff.gated_residual": {"dispatches": 112, "wall_ms": 8877.838, "h2d_bytes": 1376256, "d2h_bytes": 469762048},
+      "attn1.gated_residual": {"dispatches": 112, "wall_ms": 12491.424, "h2d_bytes": 471597056, "d2h_bytes": 469762048},
+      "attn2.gated_residual": {"dispatches": 112, "wall_ms": 12472.365, "h2d_bytes": 1835008, "d2h_bytes": 469762048}
+    },
+    "repeat_projection_d2h_bytes": {"ff.proj_in": 0, "ff.proj_out": 0, "attn1.out": 0, "attn2.out": 0},
+    "repeat_ff_proj_out_h2d_bytes": 0
+  }
+}

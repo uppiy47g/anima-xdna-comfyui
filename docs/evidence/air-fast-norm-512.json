@@ -1,0 +1,83 @@
+{
+  "date": "2026-12-19",
+  "status": "experimental_approximate_resident_block_normalization",
+  "configuration": {
+    "same_as": "air-denoise-512.json#configuration",
+    "input": "air-denoise-512.json#inputs.zero",
+    "sinusoid": "npu",
+    "progress": false,
+    "opt_in": "ANIMA_XDNA_AIR_FAST_NORM_DIR",
+    "replacement": "norm",
+    "kind": "anima_block_norm_fast_v1",
+    "kernel": "main:anima_norm_fast",
+    "columns": 8,
+    "cores_per_column": 4,
+    "rows_per_core_tile": 8
+  },
+  "sha256": {
+    "elf": "9e4ab9be6947680494b75f625702a22bb652aa320771d777cc02483b2850e8c3",
+    "cpu_fused_io_dll": "42e716d184c91c1380223068fbd1b4b11f54b43bd7c4c11145406162a05a91fc",
+    "block_0_capture": "d4959f209e99728b26b8306f055d83fbbff2edd7de80ebb7e5748c6a81b94d35",
+    "stage_harness": "e10eca01bfd0634e5f69d1735b4ea4e1af778e6ea45532845870d894c92f224f",
+    "denoise_harness": "6ad1fdde828c7fb186d958d28139a8da22e2766e4729d58fc69007b02a8b54c7",
+    "dispatch_harness": "ddac8244988f373c12f46322f3919e69ce464c41e05f320827bcc6a06c827f74",
+    "dma_control_source": "beeb3bfff6307d104fea832a5fb18c43602c2d75a86a9906f24ebc72bb6ec292",
+    "dma_control_elf": "2a7b8e384e0f6930823979842e0d3f8aafaba403547d384561c6243ddb486fd5"
+  },
+  "isolated_block_0": {
+    "shape": [1024, 2048],
+    "inputs": 12,
+    "repetitions_per_input": 28,
+    "cpu_threads": 10,
+    "cpu": "BF16 layer_norm plus AVX-512 FusedIO.modulate_quantize",
+    "npu": "resident BOs, run construction through wait2",
+    "bursts_ms": {
+      "cpu": {"median": 0.42565, "p95": 0.580375},
+      "npu": {"median": 1.07935, "p95": 1.1407}
+    },
+    "alternating_ms": {
+      "cpu": {"median": 0.44555, "p95": 0.613375},
+      "npu": {"median": 1.14555, "p95": 1.225425}
+    },
+    "cpu_parity_reached": false,
+    "int8_differences_once_per_input": 396,
+    "max_int8_delta": 3,
+    "scale_differences": 0,
+    "max_dequantized_relative_l2": 0.000719792,
+    "exact_edge_checks": ["zeros", "constant", "near constant", "alternating signs", "half-integer ties"]
+  },
+  "continuous_dispatch_control": {
+    "warmups": 11,
+    "calls": 100,
+    "reuse_run": false,
+    "copy_with_same_dma_median_ms": 0.5707,
+    "fast_median_ms": 0.78285
+  },
+  "diagnostic_on_fast_trajectory": {
+    "calls": 336,
+    "calls_with_int8_differences": 317,
+    "int8_values": 704643072,
+    "int8_differences": 5846,
+    "max_int8_delta": 1,
+    "scales": 344064,
+    "scale_differences": 1,
+    "max_scale_relative_error": 0.004651189,
+    "max_dequantized_relative_l2": 0.001026267,
+    "latent_and_rgb_match_fast_warm": true
+  },
+  "warm": {
+    "reference": {"sampler_s": 323.810563, "block_norm_ms": 143046.3269},
+    "fast": {
+      "sampler_s": 184.458173,
+      "cpu_vae_s": 1.291532,
+      "block_norm_ms": 345.1689,
+      "qkv_prepare_ms": 69880.7324,
+      "latent_sha256": "9942ff06f8b53eb11ae095c55f12720fb6de3989ffb585050eff41bbe441f9a2",
+      "rgb_uint8_sha256": "eae8a61a37be21e27aacf3c946684f5c0f5ff6cb8075189e372bc95996344e76"
+    },
+    "each": {"block_norm_calls": 336, "dispatches": 3305, "h2d_bytes": 2626112, "d2h_bytes": 262144},
+    "latent_relative_l2": 0.3176031,
+    "rgb_uint8_mae": 16.642939,
+    "rgb_uint8_psnr_db": 17.825717
+  }
+}

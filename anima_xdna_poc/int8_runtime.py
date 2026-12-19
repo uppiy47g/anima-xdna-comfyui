@@ -5,7 +5,9 @@ the end-to-end harness. It is installed only when the explicit profile
 environment variable is set; unsupported artifacts or boundaries fail loudly.
 """
 
+import atexit
 from collections import OrderedDict, defaultdict
+from functools import partial
 import hashlib
 import json
 from pathlib import Path
@@ -18,6 +20,8 @@ import torch.nn.functional as F
 
 from . import block, chain
 from .air_attention import AIRAttentionBackend, IMAGE_TOKENS
+from .air_block import AIRBlock
+from .air_mlp import AIRMLP
 from .errors import UnsupportedTensor
 from .xdna import _ResidentKernelRunner
 from .fused_middle import FusedMiddle
@@ -51,6 +55,8 @@ IO_MODES = {PROFILE}
 # Tiled blocks hide host work behind the NPU; the sequential path stays the reference.
 OVERLAP_ENV = "ANIMA_XDNA_INT8_OVERLAP"
 OVERLAP_DEFAULT = "1"
+DENOISE_ENV = "ANIMA_XDNA_AIR_DENOISE_DIR"
+DENOISE_SINUSOID_ENV = "ANIMA_XDNA_AIR_DENOISE_SINUSOID"
 # Distinct embedded timesteps whose AdaLN modulations stay cached (about 1 MB each at 28 blocks).
 ADALN_CACHE_TIMESTEPS = 32
 
@@ -70,9 +76,11 @@ def bitwise_equal(got, expected):
 INT8_TOKENS = IMAGE_TOKENS
 
 
-def require_int8_tokens(inputs):
+def require_int8_tokens(inputs, *, fixed_grid=False):
     """Accept the supported image grids; larger grids run as padded 1024-row tiles."""
     tokens = inputs.hidden_states.shape[1]
+    if fixed_grid and tokens != 1024:
+        raise UnsupportedTensor("Experimental AIR block and MLP kernels require 512x512; no fallback")
     if tokens not in INT8_TOKENS:
         raise UnsupportedTensor(
             "The optimized INT8 profile requires 1024, 1536, 2048, 2304, 3072 or 4096 image tokens "
@@ -146,8 +154,9 @@ def tile_activation(activation, start, end):
 
 
 class AttentionAccumulator:
-    def __init__(self, value, row_scale, weight_scale):
+    def __init__(self, value, row_scale, weight_scale, device_value=None):
         self.value, self.row_scale, self.weight_scale = value, row_scale, weight_scale
+        self.device_value = device_value
 
 
 def install_profile(profile=PROFILE):
@@ -193,11 +202,27 @@ def install_profile(profile=PROFILE):
     except Exception:
         _runtime = None
         raise
+    if runtime.air_block or runtime.air_mlp:
+        # Release process-wide BOs and kernels before pyxrt module teardown.
+        atexit.register(runtime.close)
     print(f"[Anima XDNA] Optimized experimental profile active: {PROFILE}; BF16 AIR attention is unchanged.")
     return _runtime
 
 
 _runtime = None
+
+
+def loader_denoise_runner(*, fast):
+    """Bind a model-local preset without changing the process-wide hybrid hooks."""
+    if not persistent_weights_enabled():
+        raise RuntimeError("NPU modes require the INT8/AIR profile and ANIMA_XDNA_INT8_WEIGHT_CACHE=1")
+    if _runtime.air_chain_dir or _runtime.air_mlp or _runtime.air_block:
+        raise RuntimeError("Remove the process-wide AIR chain, block or MLP experiment and restart for loader presets")
+    root = _runtime.artifacts["l1k64/in"].parent.parent / "air-denoise-512"
+    for name in ("chain", "denoise", "fast") if fast else ("chain", "denoise"):
+        if not (root / name).is_dir():
+            raise FileNotFoundError(f"Missing NPU denoising kernels: {root / name}. Install them or select Hybrid.")
+    return partial(_runtime._run_resident_denoise, root=root, fast=root / "fast" if fast else None)
 
 
 class OptimizedInt8Runtime:
@@ -211,17 +236,62 @@ class OptimizedInt8Runtime:
         self.middle_input = None
         self.middle_scale = None
         self.pending_exit = None
-        self.fused = FusedMiddle()
-        self.io = FusedIO()
+        mlp_dir = os.environ.get("ANIMA_XDNA_AIR_MLP_DIR", "").strip()
+        block_dir = os.environ.get("ANIMA_XDNA_AIR_BLOCK_DIR", "").strip()
+        self.air_chain_dir = os.environ.get("ANIMA_XDNA_AIR_CHAIN_DIR", "").strip()
+        if sum(map(bool, (mlp_dir, block_dir, self.air_chain_dir))) > 1:
+            raise ValueError("Select only one of ANIMA_XDNA_AIR_CHAIN_DIR, ANIMA_XDNA_AIR_BLOCK_DIR "
+                             "and ANIMA_XDNA_AIR_MLP_DIR")
+        self.air_denoise_dir = os.environ.get(DENOISE_ENV, "").strip()
+        self.denoise_sinusoid = os.environ.get(DENOISE_SINUSOID_ENV, "npu").strip() or "npu"
+        if self.denoise_sinusoid not in ("npu", "host"):
+            raise ValueError(f"{DENOISE_SINUSOID_ENV} must be 'npu' or 'host'")
+        if self.air_denoise_dir and not self.air_chain_dir:
+            raise ValueError(f"{DENOISE_ENV} requires ANIMA_XDNA_AIR_CHAIN_DIR for the resident blocks")
+        self.fast_norm_dir = os.environ.get("ANIMA_XDNA_AIR_FAST_NORM_DIR", "").strip()
+        if self.fast_norm_dir and not self.air_chain_dir:
+            raise ValueError("ANIMA_XDNA_AIR_FAST_NORM_DIR requires ANIMA_XDNA_AIR_CHAIN_DIR")
+        self.fast_qkv_dir = os.environ.get("ANIMA_XDNA_AIR_FAST_QKV_DIR", "").strip()
+        if self.fast_qkv_dir and not self.air_chain_dir:
+            raise ValueError("ANIMA_XDNA_AIR_FAST_QKV_DIR requires ANIMA_XDNA_AIR_CHAIN_DIR")
+        self.fast_denoise_dir = os.environ.get("ANIMA_XDNA_AIR_FAST_DENOISE_DIR", "").strip()
+        if self.fast_denoise_dir and not self.air_denoise_dir:
+            raise ValueError(f"ANIMA_XDNA_AIR_FAST_DENOISE_DIR requires {DENOISE_ENV}")
+        self.fast_steps_dir = os.environ.get("ANIMA_XDNA_AIR_FAST_STEPS_DIR", "").strip()
+        if self.fast_steps_dir and not self.air_denoise_dir:
+            raise ValueError(f"ANIMA_XDNA_AIR_FAST_STEPS_DIR requires {DENOISE_ENV}")
+        if self.air_chain_dir:
+            if os.environ.get("ANIMA_XDNA_INT8_WEIGHT_CACHE", "1") != "1":
+                raise ValueError("Resident AIR requires ANIMA_XDNA_INT8_WEIGHT_CACHE=1")
+            print("[Anima XDNA] Experimental 512x512 Turbo: all 28 blocks resident on NPU.")
+            if self.fast_norm_dir:
+                print("[Anima XDNA] Fast vector block LayerNorm enabled; results may differ from the reference.")
+            if self.fast_qkv_dir:
+                print("[Anima XDNA] Fast vector QKV preparation enabled; results may differ from the reference.")
+        if self.air_denoise_dir:
+            features = "NPU" if self.denoise_sinusoid == "npu" else "CPU (verification only)"
+            print(f"[Anima XDNA] Experimental 512x512 Turbo: NPU Euler denoising; timestep sin/cos on {features}.")
+            if self.fast_denoise_dir:
+                print("[Anima XDNA] Fast vector projections, residuals and GELU enabled; results may differ.")
+            if self.fast_steps_dir:
+                print("[Anima XDNA] Four-row NPU AdaLN GEMMs, schedule cache, fast AV and final norm enabled; results may differ.")
+        self.air_block = AIRBlock(block_dir, artifact_paths) if block_dir else None
+        if self.air_block:
+            print("[Anima XDNA] Experimental 512x512 Turbo: block 0 on NPU; blocks 1-27 remain hybrid.")
+        self.air_mlp = AIRMLP(mlp_dir) if mlp_dir else None
+        self.fused = None if self.air_mlp or self.air_chain_dir else FusedMiddle()
+        if self.air_mlp:
+            print("[Anima XDNA] Experimental AIR MLP active: 512x512 only; slower than the CPU middle.")
+        self.io = None if self.air_chain_dir else FusedIO()
         self.tail_io = {}
-        self.qk = FusedQK()
-        self.attention_host = FusedAttention()
+        self.qk = None if self.air_chain_dir else FusedQK()
+        self.attention_host = None if self.air_chain_dir else FusedAttention()
         self.qkv_runners = {}
         self.attention_scales = {}
         self.attention_weights = {}
         self.adaln_cache = OrderedDict()
         self.verify_qk = False
-        self.verify_attention = True
+        self.verify_attention = not self.air_chain_dir
         self.overlap = os.environ.get(OVERLAP_ENV, OVERLAP_DEFAULT) == "1"
         self.qk_verified_calls = defaultdict(int)
         self.attention_verified_calls = defaultdict(int)
@@ -230,12 +300,22 @@ class OptimizedInt8Runtime:
 
     def close(self):
         self.uninstall()
+        if self.air_block is not None:
+            self.air_block.close()
+        self.air_block = None
+        self.air_mlp = None
+        self._release_hybrid_runners()
+
+    def _release_hybrid_runners(self):
         for runner in self.int8_runners.values():
             runner.close()
         for runner in self.qkv_runners.values():
             runner.close()
         self.int8_runners.clear()
         self.qkv_runners.clear()
+        # A cached scale also marks the corresponding runner's weight BO as populated.
+        self.int8_scales.clear()
+        self.int8_templates.clear()
         self.attention_weights.clear()
         self.attention_scales.clear()
         self.adaln_cache.clear()
@@ -290,12 +370,7 @@ class OptimizedInt8Runtime:
             )},
         )
 
-    def int8_project_start(self, value, stage, slot=None, scale=None):
-        """Launch one INT8 projection; finish() returns ((accumulator, row_scale, weight_scale), profile).
-
-        slot=None runs the kernel to completion. 0 or 1 launches into that output slot and
-        returns immediately; its accumulator stays valid until that slot is launched again.
-        """
+    def mlp_projection(self, stage):
         index, cache = self.current
         akey = artifact_key(self.mode, stage)
         key = (akey, cache.manifest["cache_key"], index, stage)
@@ -313,6 +388,12 @@ class OptimizedInt8Runtime:
         if key not in self.int8_scales:
             q_weight, self.int8_scales[key] = projection(cache, index, name)
             weight = q_weight.numpy()
+        return runner, str(key), weight, output, self.int8_scales[key]
+
+    def int8_project_start(self, value, stage, slot=None, scale=None):
+        """Launch one projection; a slot's accumulator is valid until that slot runs again."""
+        runner, key, weight, output, weight_scale = self.mlp_projection(stage)
+        inner = weight.shape[0]
         if stage == "in":
             if isinstance(value, QuantizedActivation):
                 q, row_scale = value.values, value.scales
@@ -326,19 +407,61 @@ class OptimizedInt8Runtime:
         arrays = [q.numpy(), weight, output]
         options = {"static_indices": {1}, "scratch_indices": {2}, "output_index": 2}
         if slot is None:
-            begin = lambda: runner.run(arrays, str(key), **options)
+            begin = lambda: runner.run(arrays, key, **options)
             complete = lambda state: state
         else:
-            begin = lambda: runner.start(arrays, str(key), slot=slot, **options)
+            begin = lambda: runner.start(arrays, key, slot=slot, **options)
             complete = runner.finish
         launched = self.launch(f"int8_{stage}.npu_run_ms", f"int8_{stage}.hidden_host_ms", begin, complete)
-        weight_scale = self.int8_scales[key]
 
         def finish():
             (result, profile), exposed = launched()
             return (torch.from_numpy(result), row_scale, weight_scale), dict(profile, exposed_ms=exposed)
 
         return finish
+
+    def air_residual(self, execution, prefix, accumulator, scales, sw, gate, hidden):
+        started = time.perf_counter()
+        air = self.air_mlp
+        # norm2 and norm3 only read the preceding skip; its BO is still current.
+        reuse_hidden = prefix in ("attn2", "ff")
+        result = air.residual(accumulator, scales, sw, gate, hidden, reuse_hidden=reuse_hidden)
+        resident_scales = scales is air.scales
+        upload = air.modulation.size() + (0 if resident_scales else air.rows.size())
+        if not reuse_hidden:
+            upload += air.hidden.size()
+        download = air.output.size()
+        execution.metrics.append(block.StageMetric(
+            prefix + ".gated_residual", "xdna", (time.perf_counter() - started) * 1000, 1, 0,
+            upload + download, upload, download, external_bound_edges=1 + int(resident_scales) + int(reuse_hidden),
+            avoided_h2d_bytes=air.hidden.size() if reuse_hidden else 0,
+            avoided_d2h_bytes=0 if self.verify_attention and prefix != "ff" else accumulator.size()))
+        return result
+
+    def air_feed_forward(self, execution, activation, gate, hidden):
+        options = {"static_indices": {1}, "scratch_indices": {2}, "output_index": 2}
+        started = time.perf_counter()
+        runner, key, weight, output, sw = self.mlp_projection("in")
+        pending = runner.start([activation.values.numpy(), weight, output], key, **options)
+        accumulator, profile = runner.finish_device(pending)
+        execution.metrics.append(self.linear_metric(
+            "ff.proj_in", (time.perf_counter() - started) * 1000, False, profile))
+
+        started = time.perf_counter()
+        values, scales = self.air_mlp.run(accumulator, activation.scales, sw)
+        upload = self.air_mlp.rows.size() + self.air_mlp.weights.size()
+        execution.metrics.append(block.StageMetric(
+            "ff.air_gelu", "xdna", (time.perf_counter() - started) * 1000, 1, 0,
+            upload, upload, 0, external_bound_edges=2,
+            avoided_d2h_bytes=accumulator.size(), avoided_h2d_bytes=values.size()))
+
+        started = time.perf_counter()
+        runner, key, weight, output, sw = self.mlp_projection("out")
+        pending = runner.start([None, weight, output], key, bound_input=values, **options)
+        result, profile = runner.finish_device(pending)
+        execution.metrics.append(self.linear_metric(
+            "ff.proj_out", (time.perf_counter() - started) * 1000, False, profile))
+        return self.air_residual(execution, "ff", result, scales, sw, gate, hidden)
 
     def int8_project(self, value, stage):
         (accumulator, scale, weight_scale), profile = self.int8_project_start(value, stage)()
@@ -570,6 +693,22 @@ class OptimizedInt8Runtime:
         runner = self.int8_runners[stage]
         arrays = [activation.values.numpy(), weights[0] if weights is not None else placeholder, output]
         options = {"static_indices": {1}, "scratch_indices": {2}, "output_index": 2}
+        if self.air_mlp:
+            # Keep the existing warm-up oracle, then stop reading back the INT32 output.
+            pending = runner.start(arrays, key, **options)
+
+            def finish_air():
+                accumulator = None
+                if self.verify_attention:
+                    result, profile = runner.finish(pending)
+                    accumulator = torch.from_numpy(result)
+                    self.check_projection(prefix + ".out", accumulator, activation.values, weights[0])
+                else:
+                    _, profile = runner.finish_device(pending)
+                return AttentionAccumulator(
+                    accumulator, activation.scales, scales[0], pending["output_bo"]), profile
+
+            return finish_air
         if slot is None:
             begin = lambda: runner.run(arrays, key, **options)
             complete = lambda state: state
@@ -615,8 +754,19 @@ class OptimizedInt8Runtime:
             self.check_boundary(prefix + ".dequant_residual", (result,), (hidden + gate * projected.unsqueeze(0),))
         return result
 
+    def gated_attention(self, execution, prefix, attended, gate, hidden):
+        if not self.air_mlp:
+            return execution.host(prefix + ".gated_residual",
+                                  lambda: self.attention_exit(prefix, attended, gate, hidden))
+        result = self.air_residual(execution, prefix, attended.device_value, attended.row_scale,
+                                   attended.weight_scale, gate, hidden)
+        if self.verify_attention:
+            projected = dequantize_reference(attended.value, attended.row_scale, attended.weight_scale)
+            self.check_boundary(prefix + ".dequant_residual", (result,), (hidden + gate * projected.unsqueeze(0),))
+        return result
+
     def run_io(self, execution, inputs):
-        """_BlockExecution.run with the MLP entry/exit fused; everything else is unchanged."""
+        """Single-tile INT8 block, optionally chaining MLP and residual BOs on the NPU."""
         hidden = inputs.hidden_states
         checkpoints = []
         if self.mode in FULL_ATTN_MODES:
@@ -624,7 +774,7 @@ class OptimizedInt8Runtime:
         else:
             normalized, gate = execution.adaln("norm1", hidden, inputs.embedded_timestep, inputs.temb)
         attended = execution.attention("attn1", normalized, normalized, inputs.image_rotary_emb, None)
-        hidden = execution.host("attn1.gated_residual", lambda: self.attention_exit("attn1", attended, gate, hidden))
+        hidden = self.gated_attention(execution, "attn1", attended, gate, hidden)
         checkpoints.append(("self_attention", hidden))
 
         if self.mode in FULL_ATTN_MODES:
@@ -633,14 +783,17 @@ class OptimizedInt8Runtime:
             normalized, gate = execution.adaln("norm2", hidden, inputs.embedded_timestep, inputs.temb)
         attended = execution.attention(
             "attn2", normalized, inputs.encoder_hidden_states, None, inputs.attention_mask)
-        hidden = execution.host("attn2.gated_residual", lambda: self.attention_exit("attn2", attended, gate, hidden))
+        hidden = self.gated_attention(execution, "attn2", attended, gate, hidden)
         checkpoints.append(("cross_attention", hidden))
 
         activation, gate = self.entry(execution, hidden, inputs.embedded_timestep, inputs.temb)
-        accumulator = execution.linear("ff.proj_in", activation, "ff.net.0.proj.weight")
-        quantized = execution.host("ff.gelu", lambda: accumulator)
-        accumulator = execution.linear("ff.proj_out", quantized, "ff.net.2.weight")
-        hidden = execution.host("ff.gated_residual", lambda: self.exit(gate, hidden))
+        if self.air_mlp:
+            hidden = self.air_feed_forward(execution, activation, gate, hidden)
+        else:
+            accumulator = execution.linear("ff.proj_in", activation, "ff.net.0.proj.weight")
+            quantized = execution.host("ff.gelu", lambda: accumulator)
+            execution.linear("ff.proj_out", quantized, "ff.net.2.weight")
+            hidden = execution.host("ff.gated_residual", lambda: self.exit(gate, hidden))
         checkpoints.append(("feed_forward", hidden))
         return block.BlockResult(hidden, tuple(execution.metrics), checkpoints=tuple(checkpoints))
 
@@ -890,6 +1043,69 @@ class OptimizedInt8Runtime:
         checkpoints.append(("feed_forward", hidden))
         return block.BlockResult(hidden, tuple(execution.metrics), checkpoints=tuple(checkpoints))
 
+    def _record_block(self, index, wall, result):
+        self.block_wall_ms += wall
+        self.blocks[index] += wall
+        self.dispatches += result.dispatch_count
+        for metric in result.metrics:
+            row = self.stages[metric.name]
+            row["count"] += 1
+            row["wall_ms"] += metric.wall_ms
+            self.stage_sum_ms += metric.wall_ms
+            for field in SYNC_FIELDS + COUNT_FIELDS:
+                row[field] += getattr(metric, field)
+
+    def _run_resident_chain(self, session, inputs):
+        require_int8_tokens(inputs, fixed_grid=True)
+        result = self._resident_blocks(session).run_chain(
+            inputs, session._packed_cache, session._air_attention, self._model_wrapper.SharedRuntime._interrupt)
+        for profile in result.blocks:
+            self._record_block(profile.index, profile.wall_ms, profile.result)
+        return result
+
+    def _resident_blocks(self, session, *, root=None, fast=None):
+        if session._resident_blocks is None:
+            if root is None:
+                directory = self.air_chain_dir
+                options = dict(fast_norm_dir=self.fast_norm_dir, fast_qkv_dir=self.fast_qkv_dir,
+                               fast_denoise_dir=self.fast_denoise_dir, fast_steps_dir=self.fast_steps_dir)
+            else:
+                # Strix cannot keep the hybrid projection contexts open alongside the full loop.
+                self._release_hybrid_runners()
+                directory = root / "chain"
+                options = {} if fast is None else dict(fast_norm_dir=fast / "norm_fast", fast_qkv_dir=fast,
+                                                       fast_denoise_dir=fast, fast_steps_dir=fast)
+            session._resident_blocks = AIRBlock(directory, self.artifacts, **options)
+            atexit.register(session._resident_blocks.close)
+        return session._resident_blocks
+
+    def _run_resident_denoise(self, session, plan, *, root=None, fast=None):
+        from .air_denoise import AIRDenoise
+
+        resident = self._resident_blocks(session, root=root, fast=fast)
+        if resident.denoise is None:
+            if root is None:
+                directory, fast = self.air_denoise_dir, self.fast_denoise_dir
+            else:
+                directory = root / "denoise"
+            resident.denoise = AIRDenoise(directory, resident, fast_denoise_dir=fast)
+        result = resident.denoise.run(
+            plan, session._packed_cache, session._air_attention, self._model_wrapper.SharedRuntime._interrupt)
+        for profile in result.blocks:
+            self._record_block(profile.index, profile.wall_ms, profile.result)
+        for metric in result.stages:
+            self._record_metric(metric)
+        return result
+
+    def _record_metric(self, metric):
+        self.dispatches += metric.dispatches
+        row = self.stages[metric.name]
+        row["count"] += 1
+        row["wall_ms"] += metric.wall_ms
+        self.stage_sum_ms += metric.wall_ms
+        for field in SYNC_FIELDS + COUNT_FIELDS:
+            row[field] += getattr(metric, field)
+
     def install(self):
         if self._originals is not None:
             return
@@ -904,29 +1120,24 @@ class OptimizedInt8Runtime:
         original_forward = model_wrapper.SharedRuntime.forward
         self._originals = (
             original_block, original_linear, original_host, original_run,
-            original_attention, original_forward,
+            original_attention, original_forward, chain.run_resident_chain,
+            chain.run_resident_denoise, chain.denoise_sinusoid,
         )
         runtime = self
 
         def run_block(*a, **kw):
-            require_int8_tokens(a[2])
+            require_int8_tokens(a[2], fixed_grid=runtime.air_mlp is not None or runtime.air_block is not None)
             runtime.current = (kw["block_index"], kw["packed_cache"])
             started = time.perf_counter()
             try:
-                result = original_block(*a, **kw)
+                if runtime.air_block is not None and kw["block_index"] == 0:
+                    result = runtime.air_block.run(a[2], kw["packed_cache"], kw["attention_runner"])
+                else:
+                    result = original_block(*a, **kw)
             finally:
                 runtime.current = None
             wall = (time.perf_counter() - started) * 1000
-            runtime.block_wall_ms += wall
-            runtime.blocks[kw["block_index"]] += wall
-            runtime.dispatches += result.dispatch_count
-            for metric in result.metrics:
-                row = runtime.stages[metric.name]
-                row["count"] += 1
-                row["wall_ms"] += metric.wall_ms
-                runtime.stage_sum_ms += metric.wall_ms
-                for field in SYNC_FIELDS + COUNT_FIELDS:
-                    row[field] += getattr(metric, field)
+            runtime._record_block(kw["block_index"], wall, result)
             return result
 
         def linear(execution, name, value, weight_name):
@@ -1007,6 +1218,8 @@ class OptimizedInt8Runtime:
             return execution.linear(prefix + ".out", attended, prefix + ".to_out.0.weight")
 
         def forward(runtime_self, *a, **kw):
+            if runtime.air_denoise_dir:
+                raise UnsupportedTensor("NPU denoising requires the outer sampler wrapper; no hybrid forward fallback")
             started = time.perf_counter()
             output = original_forward(runtime_self, *a, **kw)
             wall = (time.perf_counter() - started) * 1000
@@ -1021,11 +1234,17 @@ class OptimizedInt8Runtime:
                 print("[Anima XDNA] Optimized INT8 boundary checks passed for four Anima forwards.")
             return output
 
-        chain.run_xdna_block = run_block
-        block._BlockExecution.linear = linear
-        block._BlockExecution.host = host
-        block._BlockExecution.run = run
-        block._BlockExecution.attention = attention
+        if self.air_chain_dir:
+            chain.run_resident_chain = self._run_resident_chain
+            if self.air_denoise_dir:
+                chain.run_resident_denoise = self._run_resident_denoise
+                chain.denoise_sinusoid = self.denoise_sinusoid
+        else:
+            chain.run_xdna_block = run_block
+            block._BlockExecution.linear = linear
+            block._BlockExecution.host = host
+            block._BlockExecution.run = run
+            block._BlockExecution.attention = attention
         model_wrapper.SharedRuntime.forward = forward
         print("[Anima XDNA] Optimized INT8/AIR execution hooks installed.")
 
@@ -1039,6 +1258,9 @@ class OptimizedInt8Runtime:
             block._BlockExecution.run,
             block._BlockExecution.attention,
             self._model_wrapper.SharedRuntime.forward,
+            chain.run_resident_chain,
+            chain.run_resident_denoise,
+            chain.denoise_sinusoid,
         ) = self._originals
         self._originals = None
 

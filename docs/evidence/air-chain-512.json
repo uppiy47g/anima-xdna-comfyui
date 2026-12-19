@@ -1,0 +1,64 @@
+{
+  "date": "2026-12-19",
+  "status": "experimental_resident_transformer_28_blocks",
+  "configuration": {
+    "same_as": "air-block-512.json#configuration",
+    "model": "Anima Turbo V1.1",
+    "profile": "int8-attn-l1k64-nq8pp",
+    "opt_in": "ANIMA_XDNA_AIR_CHAIN_DIR",
+    "resolution": [512, 512],
+    "seed": 700755787614899,
+    "steps": 4,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "cfg": 1,
+    "verified_int8_cache": true,
+    "lora": false,
+    "cpu": ["text encoder and adapter", "outer layers and RoPE table", "FLOW and Euler", "VAE"]
+  },
+  "elf_sha256": {
+    "silu": "ed8de0e8d03dbea7d7a727433ad02ebd2bac60b223fcb206a46a0deb71bb5ba3",
+    "down": "d0080f38b4d2d263c4956cc0a091ccdaa9a36817f57b273ef07c977cb2f1275a",
+    "up": "cbd0d904368c47b5a9b1fd7f80254522f5de7a11e9ec626c015de2abd69cea62",
+    "norm": "dd2ed518ad3a4dc5c8f9fb13e99284be1fb245e0e5671cc90e2121e982503854",
+    "context": "b19548c5b0a0620dac3ec63a0e37e7fa7248a30cacdf78246c6a10e213ed13a1",
+    "heads": "ce0b46aa99031f97d08eea8673c4c96e357bf652a30dc35f4445d17a692816df",
+    "heads512": "7defca0d6644aa0547d15c742987b30b5232116a47801ac64df38617cd1a7206",
+    "av": "7b60bacdb23e336953fab7ebc1a52603c25ac77a7d5adf255bb4ac0db8a7dfc5",
+    "mlp": "8ba231e34e4d45387ce2f5e4831b705e62306225ed47751bc8a5b65310108727",
+    "residual": "9521d340fcca1ae303bb1fb9f8b13a337481e6fe40812e3091a1f7956e5e11ea"
+  },
+  "harness_sha256": {
+    "sample512": "d922a459896dbe880369afa189e7f59e7f6b30fd0f92443b10779ce1cb5a05e7",
+    "control4": "38b95b057eb5516215ef32bbaff6256bd30cf3839780effde7cc87e9ec028613",
+    "verify4": "d08eafc4d8d342e45d3fc8eb366b436329a2c5fc494133f2e5be1a743808017c"
+  },
+  "down_gemv_cpu_replay": {
+    "calls": 336,
+    "bf16_mismatches": {"sequential": 45, "tree_4x512": 5, "ordered_4x512": 0}
+  },
+  "diagnostic_replay": {
+    "block_outputs_compared": 112,
+    "bf16_bit_mismatches": 0,
+    "weight_population_bytes_by_forward": [2117599232, 0, 0, 0],
+    "sha256_of_concatenated_raw_block_digests_by_step": [
+      "05c23b9baa4f323da1978b7a3d64b312b3c4cffaa415fec3ab689ecc6ebee597",
+      "f9f85656acee2cfc902be434a72e3aca6e31e8ea248d4f70c42bcf66ca43c404",
+      "8ed1c2c55b08e72402ed5911fb66db70e11fb5518ce04c7de833174cc67dd8a7",
+      "2a2881912c0e8fa69f439883d80f70e239475600753a9dd8d68840f049b8cd69"
+    ]
+  },
+  "normal_execution": {
+    "sampler_s_first_then_repeat": [295.981660, 293.683314],
+    "cpu_decode_s_first_then_repeat": [1.459646, 1.355744],
+    "dispatches_per_forward": 814,
+    "dispatches_each_image": 3256,
+    "intermediate_readbacks": 0,
+    "hybrid_boundary_checks": 0,
+    "h2d_bytes_first_then_repeat": [2142830592, 25231360],
+    "d2h_bytes_each_image": 16777216,
+    "repeat_layer_norm_modulation_quantize_ms": 144831.184,
+    "latent_sha256_both": "4e4de4471ee4c36249a491d21676304c175f43b03ffe64d896df612cea2f8559",
+    "rgb_uint8_sha256_both": "e15a473efb7bc04da8532c078458a8047abaff6282e5755c885342db8a3457b6"
+  }
+}

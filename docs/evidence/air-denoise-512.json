@@ -1,0 +1,141 @@
+{
+  "date": "2026-12-19",
+  "status": "experimental_npu_denoising_vae_latent_to_vae_latent",
+  "configuration": {
+    "same_as": "air-chain-512.json#configuration",
+    "opt_in": [
+      "ANIMA_XDNA_AIR_CHAIN_DIR",
+      "ANIMA_XDNA_AIR_DENOISE_DIR"
+    ],
+    "sinusoid_modes": {
+      "npu": "default, binary64 Taylor series on [0,1], rounded to FP32",
+      "host": "ANIMA_XDNA_AIR_DENOISE_SINUSOID=host, verification only"
+    },
+    "cpu": [
+      "text encoder and adapter",
+      "fixed RoPE and timestep frequency tables",
+      "noise, schedule, validation, XRT control and progress",
+      "VAE"
+    ],
+    "npu": [
+      "global empty-input test and Wan21 process_in",
+      "noise scaling",
+      "timestep features (default mode)",
+      "timestep MLP and RMSNorm",
+      "patch projection",
+      "28 transformer blocks",
+      "final AdaLN, LayerNorm and projection with unpatchify",
+      "FLOW denoised and Euler update",
+      "Wan21 process_out"
+    ]
+  },
+  "elf_sha256": {
+    "nonzero": "57da60d0f29da15fc4cf0afea098f0c96959afa64e599f30dac7cd9576f57d87",
+    "latent": "63d56033e484b650ee51b453b874ab2c3393900f94525562527f83f495742b34",
+    "ingest": "fb062c35e3f7f15f8b15ba94e334e214c9a4cb8fc59a21b4476716f8a569ea30",
+    "sinusoid": "0928b6d0ca21768283107fb2f75563d5728714a14b364f0877f8937c84694c19",
+    "tnorm": "c6312654f303048c1204a1a397ba45e3d36e5bd23c83dcd9357cd4a5407fb074",
+    "tlin1": "4098e1ae2459615b6aaf3160162c7afe8d808c0454ce73007de92881294ca025",
+    "tlin2": "9e9b4af0c68af53c5bc45f84a34ef57acb8fc77620e0a4deb5348f82f17e8556",
+    "adown": "4d87945d8e38312ac2b506ab1f079adeaee2c95484bbd51df2f2e48f37919119",
+    "aup": "3b8e21ec4faafc99124c4855ad2f47c162929c5ec7e0d440dd09d5085113f686",
+    "patch0": "e67d75af2ea89bdae1717fb404f4e6287c9e3279081c56b7c977649cd20b928a",
+    "patch1": "072f2d38c0ab7f223f7c12f7be5b3b6771d6134da4692c2828db08f93acb64e7",
+    "fnorm": "e30609a53c69b54295bdeb6ab3bf2923908f262d85bf898744cf71289828bbb3",
+    "flinear0": "93c2f90f61cb69b6b321695808a759f5543cb0864ebcdc2dd997805c2233e183",
+    "flinear1": "5df8d93021a0879673d0065e12bea4c12f4cc9c9e599c8af0ad92fd142693413",
+    "update": "6a39dad7d44ce86f1444f5546f864cdcc15c162224ce222ad5fe7d9418d598cf"
+  },
+  "chain_elf_sha256": "air-chain-512.json#elf_sha256",
+  "harness_sha256": {
+    "hybrid_controls": "57d24766f4c5cade9d0ef2e34da5d04d53a0527dcc0632222ea7854331756745",
+    "resident_runs": "d3dd4a59da64bb02ea6b39aa46d7da1fb242151f5a144d6e42995a82a0bfb7ce"
+  },
+  "initial_arithmetic_checks_before_projection_split": {
+    "fma_random_cases_vs_std_fmaf": 59400000,
+    "fma_mismatches": 0,
+    "sqrt_mismatches": 0,
+    "sleef_exp_mismatches": 0,
+    "kernel_bodies_vs_captured_hybrid_4_steps": "bitwise equal",
+    "npu_sin_cos_vs_mpmath_correct_rounding": "all equal",
+    "zero_input_mkl_sin_cos_differing_values_per_step": [82, 72, 70, 71]
+  },
+  "device_checks": {
+    "wan21_cases": ["signed zeros", "only last value nonzero", "random"],
+    "elements_per_case": 65536,
+    "input_conversion_bit_mismatches": [0, 0, 0],
+    "output_conversion_bit_mismatches": [0, 0, 0],
+    "split_patch_bf16_mismatches_by_step": [0, 0, 0, 0],
+    "split_final_linear_fp32_mismatches_by_step": [0, 0, 0, 0],
+    "split_projection_half_ms_range": [1865.2, 1974.0]
+  },
+  "inputs": {
+    "noise_sha256": "07a0d5cfce4426ca50681b36a27875338e0c15232548d16a928ee719b80c75a8",
+    "zero": {
+      "denoise": 1.0,
+      "sigmas": [1.0, 0.8999999761581421, 0.75, 0.5, 0.0],
+      "raw_latent_sha256": "8a39d2abd3999ab73c34db2476849cddf303ce389b35826850f9a700589b4a90",
+      "npu_rgb_psnr_db_vs_stock_hybrid": 18.762
+    },
+    "partial": {
+      "denoise": 0.5,
+      "sigmas": [0.75, 0.6428571343421936, 0.5, 0.30000001192092896, 0.0],
+      "fp32_flat_element_i": "((i % 257) - 128) / 64",
+      "raw_latent_sha256": "dceab4680653907ad94abc1c38cfecf3d61c278886235562d6d1409f0b46fbd2",
+      "npu_rgb_psnr_db_vs_stock_hybrid": 38.996
+    }
+  },
+  "boundary_trace": {
+    "wrapper": "OUTER_SAMPLE",
+    "resident_runs": 6,
+    "cpu_process_latent_in_out_and_wan21_calls_during_resident_sampling": 0,
+    "hybrid_process_latent_in_out_and_wan21_calls_per_sample": {"zero": 2, "partial": 4},
+    "input_and_noise_match_upload": true,
+    "final_download_equals_sampler_result_equals_vae_input": true,
+    "callback_pair_mismatches_vs_respective_controls": 0,
+    "callback_pairs_compared": 16,
+    "callback_digest": "SHA-256 of concatenated raw SHA-256 digests in step order, x0 then x",
+    "d2h_bytes_per_progress_pair": 524288,
+    "d2h_bytes_final_latent": 262144
+  },
+  "npu": {
+    "hybrid_control": "NumPy binary64 sin/cos of FP32 arguments, rounded to FP32",
+    "dispatches_each_image": 3305,
+    "partial": {
+      "vae_input_sha256": "91674e2893eeab53d4ef84901e89742bf36ac8d2d21d25a47ec8dacae486a914",
+      "rgb_uint8_sha256": "88d8a7432c4e2ba909399c11f288d5bca53f0c7f7911071f073cdac0b6efddc1",
+      "callback_sha256": "0f8723eec0f65ae3084de7e18b141ae85dfc6789a3a3cc24b9c85dbd86759728",
+      "h2d_bytes_cold": 2157470272,
+      "with_progress": {"sampler_s": 327.243642, "vae_s": 1.435613, "d2h_bytes": 2359296},
+      "without_progress": {"sampler_s": 326.989252, "vae_s": 1.381404, "d2h_bytes": 262144}
+    },
+    "zero": {
+      "vae_input_sha256": "be826fa36bb12dea2ca71fa2ec2c15d741e602144ac5bb0d606e99763e4b3741",
+      "rgb_uint8_sha256": "be9537f10d4e4eed3c4e8177aebfb9aea54c1025de68d44d984d1400bb7a9240",
+      "callback_sha256": "ec81a238f6ec319da6c27a4d5828b9bbdecb7e45df65020205c0629bc8c11231",
+      "h2d_bytes_warm": 2626112,
+      "with_progress": {"sampler_s": 324.332883, "vae_s": 1.289690, "d2h_bytes": 2359296},
+      "without_progress": {"sampler_s": 323.810563, "vae_s": 1.405621, "d2h_bytes": 262144},
+      "with_progress_layer_norm_modulation_ms": 143274.970,
+      "with_progress_patch_and_final_projection_ms": 30718.312
+    }
+  },
+  "host": {
+    "hybrid_control": "stock CPU timestep features",
+    "dispatches_each_image": 3301,
+    "partial": {
+      "vae_input_sha256": "7342b5c76f8a01caa364b5d3cd4f17af00da65b833dc6dd9e37cecebdc70c7f1",
+      "rgb_uint8_sha256": "d205e60e5f16c8d7b5a81f560d09e93310eab52e3d2bd2f6667fc43970531824",
+      "callback_sha256": "0463166e1ff8f72a0281af917a78f99dc9443d4b83dfefd0c880e46e1682bf4a",
+      "h2d_bytes_cold": 2157503040,
+      "with_progress": {"sampler_s": 328.063208, "vae_s": 1.488897, "d2h_bytes": 2359296}
+    },
+    "zero": {
+      "vae_input_sha256": "4e4de4471ee4c36249a491d21676304c175f43b03ffe64d896df612cea2f8559",
+      "rgb_uint8_sha256": "e15a473efb7bc04da8532c078458a8047abaff6282e5755c885342db8a3457b6",
+      "callback_sha256": "00014356d8767281afd0f309f8881388d84ce608e10cf5dbc87100c35b57cfa7",
+      "h2d_bytes_warm": 2658880,
+      "with_progress": {"sampler_s": 325.174916, "vae_s": 1.313251, "d2h_bytes": 2359296}
+    }
+  }
+}

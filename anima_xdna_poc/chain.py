@@ -1,15 +1,17 @@
 """Resident multi-block Anima execution for future ComfyUI integration."""
 
+import atexit
 from dataclasses import dataclass
 import os
 from pathlib import Path
 import tempfile
 import time
+from types import SimpleNamespace
 from typing import Callable, Optional, Union
 
 import torch
 
-from .block import BlockInputs, BlockResult, run_cpu_block, run_xdna_block
+from .block import BlockInputs, BlockResult, StageMetric, run_cpu_block, run_xdna_block
 from .block_checkpoint import (
     AnimaBlockConfig,
     AnimaBlockWeights,
@@ -24,10 +26,21 @@ from .int8_weights import Int8WeightCache, open_int8_weights
 
 
 @dataclass(frozen=True)
+class ResidentBlockMetrics:
+    """Intermediate hidden states never leave the two device buffers."""
+
+    metrics: tuple[StageMetric, ...]
+
+    @property
+    def dispatch_count(self) -> int:
+        return sum(metric.dispatches for metric in self.metrics)
+
+
+@dataclass(frozen=True)
 class ChainBlockProfile:
     index: int
     wall_ms: float
-    result: BlockResult
+    result: Union[BlockResult, ResidentBlockMetrics]
 
 
 @dataclass(frozen=True)
@@ -59,6 +72,13 @@ class ChainValidation:
     cpu: ChainResult
     xdna: ChainResult
     errors: tuple[BlockError, ...]
+
+
+# Installed only by the explicit full-chain INT8/AIR profile.
+run_resident_chain: Optional[Callable[..., ChainResult]] = None
+# Installed only with ANIMA_XDNA_AIR_DENOISE_DIR: the whole sampler loop on the NPU.
+run_resident_denoise: Optional[Callable] = None
+denoise_sinusoid = "npu"
 
 
 class AnimaXDNAChainRuntime:
@@ -94,6 +114,7 @@ class AnimaXDNAChainRuntime:
         self._packed_cache: Optional[Union[PackedWeightCache, Int8WeightCache]] = None
         self.cache_status: Optional[CacheStatus] = None
         self._fixture_captured = False
+        self._resident_blocks = None
         air_directory = os.environ.get("ANIMA_XDNA_AIR_ATTENTION_DIR", "").strip()
         backend = os.environ.get("ANIMA_XDNA_ATTENTION_BACKEND", "baseline")
         if backend not in ("air", "baseline"):
@@ -149,6 +170,10 @@ class AnimaXDNAChainRuntime:
 
     def close_session(self):
         """Release XRT resources and the payload mapping; reopening remaps lazily."""
+        if self._resident_blocks is not None:
+            atexit.unregister(self._resident_blocks.close)
+            self._resident_blocks.close()
+            self._resident_blocks = None
         if self._air_attention is not None:
             self._air_attention.close()
         if self._session is not None:
@@ -288,6 +313,11 @@ class AnimaXDNAChainRuntime:
         if self._air_attention is not None:
             self._air_attention.validate(self.config, inputs)
         self._capture_fixture(inputs)
+        if run_resident_chain is not None:
+            if (start, end) != (0, 28):
+                raise UnsupportedTensor("Resident AIR requires all 28 blocks; no partial range")
+            self._ensure_packed_cache(start, end, int8_weights=True)
+            return run_resident_chain(self, inputs)
         self._ensure_packed_cache(start, end)
         hidden = inputs.hidden_states
         profiles = []
@@ -314,6 +344,21 @@ class AnimaXDNAChainRuntime:
             if self._packed_cache is None:
                 self._retain_resident_metadata(index, weights)
         return ChainResult(hidden, tuple(profiles))
+
+    def run_denoise(self, plan, *, runner=None):
+        """Run a whole fixed-shape sampler loop on the NPU; see ``air_denoise``."""
+        if self._session is None:
+            raise RuntimeError("AnimaXDNAChainRuntime must be entered before execution")
+        if runner is None:
+            runner = run_resident_denoise
+        if runner is None:
+            raise UnsupportedTensor("NPU denoising requires ANIMA_XDNA_AIR_DENOISE_DIR; no fallback")
+        if self._air_attention is None:
+            raise UnsupportedTensor("NPU denoising requires the AIR attention backend")
+        self._air_attention.validate(self.config, SimpleNamespace(
+            hidden_states=torch.empty(1, 1024, 0), encoder_hidden_states=plan.context, attention_mask=None))
+        self._ensure_packed_cache(0, 28, int8_weights=True)
+        return runner(self, plan)
 
     def run_cpu_range(
         self,
@@ -343,6 +388,8 @@ class AnimaXDNAChainRuntime:
         max_normalized_rms_error: float = 5e-2,
         max_final_normalized_rms_error: Optional[float] = None,
     ) -> ChainValidation:
+        if run_resident_chain is not None:
+            raise UnsupportedTensor("Resident AIR does not read back intermediate blocks for validation")
         self._validate_range(start, end)
         if self._session is None:
             raise RuntimeError("AnimaXDNAChainRuntime must be entered before execution")
